@@ -109,22 +109,10 @@ export interface AnalysisResult {
     quality: 'maj' | 'min' | 'dom7' | 'min7' | 'maj7';
     name: string;
   }[];
-  engine: {
-    essentia: boolean;
-    essentiaVersion: string | null;
-    essentiaError: string | null;
-  };
   timingsMs: Record<string, number>;
   /** 'high' when made by the slower high-quality pass. */
   quality?: 'normal' | 'high';
 }
-
-/**
- * 'auto': f0 from the pure-TS YIN (tested to ±3 c), essentia KeyExtractor + RhythmExtractor2013 when available.
- * 'essentia-pyin': as auto, but f0 from essentia PitchYinProbabilistic (experimental: biased / octave errors in essentia.js 0.1.3).
- * 'js': no essentia at all.
- */
-export type EnginePreference = 'auto' | 'essentia-pyin' | 'js';
 
 /** 'auto' decides from the measured polyphony. */
 export type InputSource = 'auto' | 'melody' | 'chords';

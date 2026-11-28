@@ -1,6 +1,6 @@
 /** Main-thread wrapper around the analysis worker. */
 
-import type { AnalysisResult, EnginePreference, InputSource } from './types';
+import type { AnalysisResult, InputSource } from './types';
 import type { AnalyzeRequest, WorkerResponse } from './worker';
 
 let worker: Worker | null = null;
@@ -38,7 +38,6 @@ function getWorker(): Worker {
 export function analyzeInWorker(
   samples: Float32Array,
   sampleRate: number,
-  engine: EnginePreference = 'auto',
   onProgress?: (stage: string) => void,
   source: InputSource = 'auto',
   quality: 'normal' | 'high' = 'normal',
@@ -49,7 +48,7 @@ export function analyzeInWorker(
     pending.set(id, { resolve, reject, onProgress });
     // Copy so the caller keeps its buffer (needed for playback / storage).
     const copy = samples.slice();
-    const req: AnalyzeRequest = { type: 'analyze', id, samples: copy, sampleRate, engine, source, quality };
+    const req: AnalyzeRequest = { type: 'analyze', id, samples: copy, sampleRate, source, quality };
     w.postMessage(req, [copy.buffer]);
   });
 }

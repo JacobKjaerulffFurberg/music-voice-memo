@@ -1,7 +1,6 @@
 /**
  * Pure-TypeScript pitch tracking (YIN, de Cheveigné & Kawahara 2002).
- * Used directly in tests and as the fallback when essentia.js is unavailable.
- * The worker prefers essentia's PitchYinProbabilistic when it loads.
+ * The analysis worker uses this for every take.
  */
 
 import type { PitchTrack } from './types';

@@ -16,6 +16,7 @@ export const BUILD = Number(__BUILD__);
 
 const SITE = 'https://jacobkjaerulfffurberg.github.io/music-voice-memo/';
 const VERSION_URL = `${SITE}app/version.json`;
+const PLAY_URL = 'https://play.google.com/store/apps/details?id=app.lofiyourlife.hum';
 
 interface Published {
   /** Build stamp of the web files in the zip. */
@@ -56,9 +57,14 @@ export async function checkForUpdate(): Promise<UpdateState> {
   }
   if (!(pub.version > BUILD)) return { kind: 'current' };
   const { App } = await import('@capacitor/app');
-  const shell = Number((await App.getInfo()).build) || 1;
+  const info = await App.getInfo();
+  const play = info.version.endsWith('-play');
+  // Play builds count versionCode as shell × 1000 + upload number (android/app/build.gradle).
+  const code = Number(info.build) || 1;
+  const shell = play ? Math.floor(code / 1000) : code;
   // A web build without a checksum can't be installed in place: the new app is the way then.
-  if (pub.native > shell || !pub.checksum) return { kind: 'apk', url: pub.apk };
+  // From Play, the new app comes from the Play Store page.
+  if (pub.native > shell || !pub.checksum) return { kind: 'apk', url: play ? PLAY_URL : pub.apk };
   return { kind: 'web', version: pub.version, url: new URL(pub.url, VERSION_URL).href, checksum: pub.checksum, apk: pub.apk };
 }
 
@@ -89,7 +95,7 @@ interface ApkInstaller {
  */
 export async function installApk(url: string, onProgress?: (done: number) => void): Promise<'installing' | 'allow-first' | 'browser'> {
   const { Capacitor, registerPlugin } = await import('@capacitor/core');
-  if (!Capacitor.isPluginAvailable('ApkInstaller')) {
+  if (url.startsWith('https://play.google.com/') || !Capacitor.isPluginAvailable('ApkInstaller')) {
     window.location.href = url;
     return 'browser';
   }

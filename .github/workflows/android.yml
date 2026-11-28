@@ -1,6 +1,10 @@
-# Build the Android app on every push to main and publish it at one fixed link:
-#   https://github.com/JacobKjaerulffFurberg/music-voice-memo/releases/download/android-latest/lofi-your-life.apk
-# Open that on the phone to install (or update: every build is signed with the same key).
+# Build the Android app on every push to main.
+#  - The sideload APK, published at one fixed link:
+#      https://github.com/JacobKjaerulffFurberg/music-voice-memo/releases/download/android-latest/lofi-your-life.apk
+#    Open that on the phone to install (or update: every build is signed with the same key).
+#  - The Google Play bundle (.aab), once the upload key is in the repo secrets
+#    (PLAY_KEYSTORE_BASE64 + PLAY_KEYSTORE_PASSWORD, see APP.md). Download it from the run's
+#    artifacts and upload it in the Play Console.
 name: Android app
 
 on:
@@ -34,16 +38,32 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleSideloadDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: lofi-your-life-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: android/app/build/outputs/apk/sideload/debug/app-sideload-debug.apk
       - name: Publish as the newest APK
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk lofi-your-life.apk
+          cp android/app/build/outputs/apk/sideload/debug/app-sideload-debug.apk lofi-your-life.apk
           gh release view android-latest >/dev/null 2>&1 || gh release create android-latest --prerelease --target "$GITHUB_SHA" --title "Lo-fi Your Life: newest Android build" --notes "Open lofi-your-life.apk on an Android phone to install or update. Rebuilt on every push."
           gh release upload android-latest lofi-your-life.apk --clobber
+      - name: Build the Play bundle
+        env:
+          PLAY_KEYSTORE_BASE64: ${{ secrets.PLAY_KEYSTORE_BASE64 }}
+          PLAY_KEYSTORE_PASSWORD: ${{ secrets.PLAY_KEYSTORE_PASSWORD }}
+        working-directory: android
+        run: |
+          if [ -z "$PLAY_KEYSTORE_BASE64" ]; then echo "No Play upload key in the secrets yet: skipping the .aab."; exit 0; fi
+          echo "$PLAY_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/upload.p12"
+          export PLAY_KEYSTORE="$RUNNER_TEMP/upload.p12"
+          ./gradlew bundlePlayRelease --no-daemon
+          rm "$RUNNER_TEMP/upload.p12"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lofi-your-life-play-aab
+          path: android/app/build/outputs/bundle/playRelease/app-play-release.aab
+          if-no-files-found: ignore

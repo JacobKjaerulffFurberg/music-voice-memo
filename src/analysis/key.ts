@@ -80,7 +80,7 @@ export function estimateKeyFromNotes(notes: Note[]): KeyResult | null {
   return keyFromHistogram(pitchClassHistogram(notes), 'notes-ks', (tonic, mode) => (tonic === home ? 0.05 : 0) + (mode === 'major' ? 0.03 : 0));
 }
 
-/** Fallback "audio" key when essentia is unavailable: KS on voiced f0 frames (tuning-corrected). */
+/** "Audio" key: KS on voiced f0 frames (tuning-corrected). */
 export function estimateKeyFromFrames(track: PitchTrack, tuningCents: number): KeyResult | null {
   const h = new Float64Array(12);
   for (let i = 0; i < track.f0Hz.length; i++) {

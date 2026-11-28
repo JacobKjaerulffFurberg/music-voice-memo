@@ -12,7 +12,7 @@ import { fitGridAtBpm, onsetsFromNotes } from '../analysis/tempo';
 import { velocityOf } from '../analysis/velocity';
 import { liveGuess, newLiveState } from '../analysis/live';
 import { synthInstrument, synthMelody, TEST_MELODIES, type InstrumentEvent } from '../analysis/synth';
-import type { AnalysisResult, EnginePreference, KeyResult, Mode, Note } from '../analysis/types';
+import type { AnalysisResult, KeyResult, Mode, Note } from '../analysis/types';
 import { micPermissionGranted, Recorder } from '../audio/recorder';
 import { encodeMidi } from '../export/midi';
 import { buildSummary, buildTextSummary } from '../export/summary';
@@ -102,12 +102,6 @@ const TEMPLATE = (debug: boolean): string => `
           ? `<section class="debug-panel">
         <h2>Debug input</h2>
         <label class="field">Audio file<input type="file" id="file" accept=".wav,audio/*"></label>
-        <label class="field">Engine
-          <select id="engine">
-            <option value="auto">YIN + essentia key/rhythm</option>
-            <option value="essentia-pyin">essentia PYIN f0 (exp.)</option>
-            <option value="js">Pure JS</option>
-          </select></label>
         <div class="row tight">
           <select id="synth-mel"></select>
           <label>BPM <input id="synth-bpm" type="number" value="100" min="40" max="240"></label>
@@ -336,7 +330,6 @@ export function mountApp(root: HTMLElement, opts: AppOptions): void {
   /** Start marker: Space plays from here and stopping returns here (Ableton-style). */
   let cue = 0;
   let busy = false;
-  let engine: EnginePreference = 'auto';
   /** Previous / next editedNotes states (undefined = the interpreted detection). */
   const undoStack: (Note[] | undefined)[] = [];
   const redoStack: (Note[] | undefined)[] = [];
@@ -486,20 +479,18 @@ export function mountApp(root: HTMLElement, opts: AppOptions): void {
     const t0 = performance.now();
     try {
       setStatus('Analyzing…');
-      const result = await analyzeInWorker(rec.samples, rec.sampleRate, engine, (stage) => setStatus(stage), rec.source ?? 'auto', quality);
+      const result = await analyzeInWorker(rec.samples, rec.sampleRate, (stage) => setStatus(stage), rec.source ?? 'auto', quality);
       rec.analysis = result;
       keySelect.dataset.for = '';
       await saveRecording(rec, false).catch((e: unknown) => console.warn('save failed', e));
       const ms = Math.round(performance.now() - t0);
-      const eng = result.engine.essentia ? 'essentia.js' : 'pure JS';
       const what =
         result.input?.source === 'chords'
           ? `chords: ${result.notes.length} notes, ${result.playedChords?.length ?? 0} chord changes`
           : `melody: ${result.notes.length} notes`;
       const poly = result.input?.polyphony != null ? ` · polyphony ${result.input.polyphony.toFixed(1)}` : '';
       setStatus(
-        `${result.quality === 'high' ? '✦ Enhanced: ' : ''}Analyzed ${fmtTime(result.durationSec)} in ${ms} ms (${eng}) — ${what}${poly}` +
-          (result.engine.essentiaError ? ` · essentia: ${result.engine.essentiaError}` : ''),
+        `${result.quality === 'high' ? '✦ Enhanced: ' : ''}Analyzed ${fmtTime(result.durationSec)} in ${ms} ms — ${what}${poly}`,
       );
     } catch (e) {
       setStatus(`Analysis failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -556,7 +547,7 @@ export function mountApp(root: HTMLElement, opts: AppOptions): void {
       box.classList.toggle('manual', manual);
       box.title = title;
     };
-    const cands = a?.tempo.candidates.map((c) => `${c.source === 'note-ioi' ? 'notes' : c.source === 'essentia-rhythm2013' ? 'essentia' : 'attacks'} ${c.bpm.toFixed(1)} (${pct(c.confidence)})`).join(' · ') ?? '';
+    const cands = a?.tempo.candidates.map((c) => `${c.source === 'note-ioi' ? 'notes' : c.source === 'essentia-rhythm2013' ? 'beats' : 'attacks'} ${c.bpm.toFixed(1)} (${pct(c.confidence)})`).join(' · ') ?? '';
     field(inBpm, s.bpm.toFixed(1), s.overridden.bpm, `${s.overridden.bpm ? 'Set by you' : `Detected, ${pct(s.bpmConfidence)} sure`} · ${cands}. Type, scroll, ↑/↓ (Shift = 0.1), drag the label, tap (T), or drag a bar number in the GRID lane onto where that bar really is.`);
     field(
       inTune,
@@ -1322,11 +1313,6 @@ export function mountApp(root: HTMLElement, opts: AppOptions): void {
 
   // ---------- debug inputs ----------
   if (opts.debug) {
-    const engineSel = $<HTMLSelectElement>('engine');
-    engineSel.addEventListener('change', () => {
-      const v = engineSel.value;
-      engine = v === 'js' || v === 'essentia-pyin' ? v : 'auto';
-    });
     $<HTMLInputElement>('file').addEventListener('change', (e) => {
       const input = e.target as HTMLInputElement;
       const file = input.files?.[0];

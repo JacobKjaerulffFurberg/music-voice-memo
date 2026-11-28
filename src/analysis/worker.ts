@@ -1,20 +1,17 @@
 /**
- * Analysis Web Worker. Loads essentia.js lazily, runs the pipeline and posts
+ * Analysis Web Worker. Runs the pipeline (pure TS) and posts
  * the result back. The UI thread never does DSP.
  */
 
-import { essentiaKey, essentiaPitch, essentiaRhythm, loadEssentia, type EssentiaApi } from './essentia';
 import { analyze, analyzeHighQuality, type ExternalInputs } from './pipeline';
 import { HQ_YIN, trackPitchYin } from './pitch';
-import { estimateTuning } from './tuning';
-import type { AnalysisResult, EnginePreference, InputSource, KeyResult, PitchTrack } from './types';
+import type { AnalysisResult, InputSource } from './types';
 
 export interface AnalyzeRequest {
   type: 'analyze';
   id: number;
   samples: Float32Array;
   sampleRate: number;
-  engine: EnginePreference;
   source: InputSource;
   /** 'high' = slower, more careful pass. */
   quality: 'normal' | 'high';
@@ -44,45 +41,9 @@ async function run(req: AnalyzeRequest): Promise<void> {
   const { id, samples, sampleRate } = req;
   const progress = (stage: string): void => post({ type: 'progress', id, stage });
 
-  let es: EssentiaApi | null = null;
-  let essentiaError: string | null = null;
-  if (req.engine !== 'js') {
-    progress('Loading essentia.js…');
-    try {
-      es = await loadEssentia();
-    } catch (e) {
-      essentiaError = `load: ${errMsg(e)}`;
-    }
-  }
-
   progress('Tracking pitch…');
-  let pitch: PitchTrack | null = null;
-  if (es && req.engine === 'essentia-pyin') {
-    try {
-      pitch = essentiaPitch(es, samples, sampleRate);
-    } catch (e) {
-      essentiaError = `pitch: ${errMsg(e)}`;
-    }
-  }
-  pitch ??= trackPitchYin(samples, sampleRate, req.quality === 'high' ? HQ_YIN : {});
-
-  const ext: ExternalInputs = { pitch, essentiaError, essentiaVersion: es ? es.version : null };
-  if (es) {
-    const tuning = estimateTuning(pitch);
-    progress('Key (KeyExtractor)…');
-    try {
-      const k: KeyResult | null = essentiaKey(es, samples, sampleRate, tuning.a4Hz);
-      ext.audioKey = k;
-    } catch (e) {
-      ext.essentiaError = `key: ${errMsg(e)}`;
-    }
-    progress('Rhythm (RhythmExtractor2013)…');
-    try {
-      ext.rhythm = essentiaRhythm(es, samples, sampleRate);
-    } catch (e) {
-      ext.essentiaError = `rhythm: ${errMsg(e)}`;
-    }
-  }
+  const pitch = trackPitchYin(samples, sampleRate, req.quality === 'high' ? HQ_YIN : {});
+  const ext: ExternalInputs = { pitch };
 
   progress(req.quality === 'high' ? 'High quality: comparing note readings…' : 'Notes, chords, key, tempo…');
   const result =

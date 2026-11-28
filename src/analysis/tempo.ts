@@ -291,7 +291,7 @@ export function tempoFromNotes(notes: Note[], options: Partial<TempoOptions> = {
 }
 
 /**
- * Convert an essentia RhythmExtractor2013 output into a TempoResult: fold the
+ * Convert an external beat tracker output (e.g. RhythmExtractor2013) into a TempoResult: fold the
  * BPM, then fit phase and bar 1 to the sung onsets when there are any (beat
  * ticks on a voice are unreliable), else to the ticks.
  * Multifeature confidence is in [0, 5.32]; we normalise it to 0..1.

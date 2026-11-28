@@ -7,7 +7,7 @@
  *  - chords (piano, guitar): spectrogram → iterative multi-pitch estimation →
  *    polyphonic notes → chord recognition; tempo from attacks
  *
- * Optional essentia-derived inputs (pitch track, audio key, rhythm) can be
+ * Optional external inputs (pitch track, audio key, rhythm) can be
  * injected; anything missing falls back to the pure-TS implementations.
  */
 
@@ -32,8 +32,6 @@ export interface ExternalInputs {
   pitch?: PitchTrack | null;
   audioKey?: KeyResult | null;
   rhythm?: RhythmInput | null;
-  essentiaVersion?: string | null;
-  essentiaError?: string | null;
 }
 
 export interface AnalyzeOptions {
@@ -170,11 +168,6 @@ export function analyze(
     tempo: { candidates, chosen: chosenTempo },
     input: { source, polyphony: poly ? poly.polyphony : null, periodicity: periodic },
     ...(playedChords ? { playedChords } : {}),
-    engine: {
-      essentia: ext.essentiaVersion != null,
-      essentiaVersion: ext.essentiaVersion ?? null,
-      essentiaError: ext.essentiaError ?? null,
-    },
     timingsMs: timings,
   };
 }

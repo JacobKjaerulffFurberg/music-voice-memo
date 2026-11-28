@@ -28,7 +28,6 @@ export function buildSummary(rec: StoredRecording, s: Settings): Record<string, 
           tempoCandidates: a.tempo.candidates,
           tuning: a.tuning,
           pitchEngine: a.pitch.engine,
-          essentia: a.engine,
           timingsMs: a.timingsMs,
         }
       : null,

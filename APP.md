@@ -45,20 +45,50 @@ Change the id **before** the first store upload; it can never change afterwards.
 
 ## Google Play
 
-Before the first Play upload: remove `REQUEST_INSTALL_PACKAGES` from
-`android/app/src/main/AndroidManifest.xml` (Play only allows it for app stores and similar), and
-let Play deliver new versions. In-app web updates keep working as they are.
+There are two Android builds of the same app (`productFlavors` in `android/app/build.gradle`):
 
-1. Make a developer account at play.google.com/console ($25, ID check takes a few days).
-2. Make an upload key once (keep the file and passwords safe, forever):
-   `keytool -genkey -v -keystore upload.jks -alias upload -keyalg RSA -keysize 2048 -validity 10000`
-3. Build a signed bundle: Android Studio → *Build → Generate Signed App Bundle* (`.aab`), or add the key as
-   GitHub secrets and a `bundleRelease` step to `.github/workflows/android.yml`.
-4. Store listing: icon (`public/icons/icon-512.png`), 2+ phone screenshots, short + full description,
-   a **privacy policy URL** (required because the app uses the microphone — a simple page saying
-   recordings stay on the phone is enough), content rating, data safety form.
-5. New personal accounts must run a **closed test with at least 12 testers for 14 days** before going
-   public. Start this as early as possible — it's the slowest part.
+| Build | What | Locked? |
+| --- | --- | --- |
+| **sideload** | the APK on the `android-latest` release; installs its own updates | no, everything open |
+| **play** | the `.aab` for Google Play; no `REQUEST_INSTALL_PACKAGES` (`android/app/src/play/AndroidManifest.xml`) | free: Cool vibe + 3 ideas; 10 kr unlock |
+
+The website is open too. Add `?locked` to the address (`mobile.html?locked`) to try the paywall there
+(on the web, "Unlock" simply opens it, nothing is charged). The unlock code is `src/unlock.ts`.
+
+### The upload key (done once)
+
+The private upload key lives **outside the repo** in `C:\Users\furbe\lofi-play-key\`
+(`upload.p12`, its password, and a base64 copy). Back that folder up. Then give it to GitHub once:
+
+```powershell
+cd C:\Users\furbe\Repositories\music-voice-memo
+Get-Content C:\Users\furbe\lofi-play-key\upload.p12.base64.txt -Raw | gh secret set PLAY_KEYSTORE_BASE64
+Get-Content C:\Users\furbe\lofi-play-key\upload-password.txt -Raw | gh secret set PLAY_KEYSTORE_PASSWORD
+gh secret list
+```
+
+From then on every push to `main` also builds the signed bundle: GitHub → Actions → *Android app* →
+the run → Artifacts → **lofi-your-life-play-aab**. Its `versionCode` goes up by itself
+(shell version × 1000 + run number), so every bundle can be uploaded.
+With Play App Signing (the default) Google keeps the real signing key; a lost upload key can be reset.
+
+### Store steps
+
+1. Developer account at play.google.com/console ($25 once; the ID check takes a few days).
+2. **Create app** → name *Lo-fi Your Life*, app, free.
+3. **Closed testing** → create a track, upload the `.aab`, add **12+ testers** (a Google Group or a list of
+   Gmail addresses). They must stay opted in for **14 days** before you can apply for production.
+   Start this first: it's the slowest part.
+4. **Monetize → Products → In-app products** (needs a payments profile): create `full_unlock`,
+   one-time, 10 kr (Play fills in other countries' prices). Activate it.
+5. **Store listing**: icon `public/icons/icon-512.png`, feature graphic 1024×500, 2+ phone screenshots,
+   short + full description.
+6. **App content**: privacy policy URL
+   **https://jacobkjaerulfffurberg.github.io/music-voice-memo/privacy.html** (`public/privacy.html`),
+   data safety ("no data collected"; audio stays on the device), content rating, target audience, ads: none.
+7. After the 14 days: apply for production, then roll out.
+
+Bump `versionCode` (the `7` in `defaultConfig`) whenever you add a native plugin or permission.
 
 ## Apple App Store
 
@@ -73,10 +103,5 @@ let Play deliver new versions. In-app web updates keep working as they are.
 Review tip: Apple rejects apps that feel like "just a website". This one records, works offline,
 has its own share sheet for exports and native icons/splash, which is the usual bar.
 
-## Essentia
-
-Essentia (the WASM audio library) only supplies two optional extras: a key read from the raw audio and
-a second tempo opinion. `npx vite-node tests/essentia-ab.ts` runs 36 sung takes both ways:
-the same key and tempo on all 36 (35/36 correct either way), and about half the time without it.
-Dropping it would shrink the app and speed up analysis on phones. Not yet tested: recordings of
-**piano/guitar chords**, where the audio key matters more than for singing.
+In App Store Connect, add `full_unlock` as a **non-consumable** in-app purchase (10 kr tier).
+The iPhone app is a store build, so it's locked like the Play one.

@@ -7,8 +7,8 @@ android {
         applicationId "app.lofiyourlife.hum"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 6
-        versionName "1.4"
+        versionCode 7
+        versionName "1.5"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -27,6 +27,34 @@ android {
             keyAlias 'androiddebugkey'
             keyPassword 'android'
         }
+        // The private Play upload key. Never in the repo: CI writes it from GitHub secrets
+        // (PLAY_KEYSTORE_BASE64, PLAY_KEYSTORE_PASSWORD), see APP.md.
+        if (System.getenv('PLAY_KEYSTORE')) {
+            play {
+                storeFile file(System.getenv('PLAY_KEYSTORE'))
+                storeType 'pkcs12'
+                storePassword System.getenv('PLAY_KEYSTORE_PASSWORD')
+                keyAlias 'upload'
+                keyPassword System.getenv('PLAY_KEYSTORE_PASSWORD')
+            }
+        }
+    }
+    // Two builds of the same app:
+    //  sideload: the APK on the GitHub release, updates itself (can install APKs).
+    //  play:     the Google Play bundle (.aab). No install permission; Play delivers new app shells.
+    //            Its versionName ends in "-play" so the web code knows where it runs.
+    flavorDimensions = ["store"]
+    productFlavors {
+        sideload {
+            dimension "store"
+        }
+        play {
+            dimension "store"
+            versionNameSuffix "-play"
+            // Play wants a bigger versionCode on every upload: shell version × 1000 + CI run number.
+            // (src/app-update.ts reads the shell version back as versionCode / 1000.)
+            versionCode defaultConfig.versionCode * 1000 + ((System.getenv('GITHUB_RUN_NUMBER') ?: '0').toInteger() % 1000)
+        }
     }
     buildTypes {
         debug {
@@ -35,6 +63,7 @@ android {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            if (signingConfigs.findByName('play')) signingConfig signingConfigs.play
         }
     }
 }

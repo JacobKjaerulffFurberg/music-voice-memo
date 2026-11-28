@@ -29,6 +29,7 @@ import { Player, type PlayOptions } from './player';
 import { tuneVoice } from '../music/tune';
 import { encodeMp3, fileName, handOver, isNativeApp } from '../export/mp3';
 import { buildLabel, checkForUpdate, installApk, installWebUpdate, markAppReady, type UpdateState } from '../app-update';
+import { buyUnlock, FREE_IDEAS, initUnlock, restoreUnlock, unlocked, unlockPrice } from '../unlock';
 
 /** Colours of the sung layers' lines and chips, in order. */
 const LAYER_COLOURS = ['--accent', '--keys', '--note'];
@@ -116,6 +117,7 @@ const TEMPLATE = `
     </div>
     <div class="m-track m-more m-upd">
       <span class="m-ver" id="m-ver"></span>
+      <a class="m-ver" href="https://jacobkjaerulfffurberg.github.io/music-voice-memo/privacy.html" target="_blank" rel="noopener">Privacy</a>
       <button class="m-toggle" id="m-update" hidden>Check for update</button>
     </div>
     <label class="m-track m-more m-dust"><span>Dust</span><input type="range" id="m-dust" min="0" max="100" step="1" aria-label="Dust"></label>
@@ -145,6 +147,9 @@ const TEMPLATE = `
   </div>
   <div class="m-sheet" id="m-keys" hidden>
     <div class="m-sheet-panel"><div class="m-sheet-grip"></div><div id="m-keys-body"></div></div>
+  </div>
+  <div class="m-sheet" id="m-pay" hidden>
+    <div class="m-sheet-panel"><div class="m-sheet-grip"></div><div id="m-pay-body"></div></div>
   </div>
 </div>`;
 
@@ -326,6 +331,7 @@ export function mountMobile(root: HTMLElement): void {
     const b = (e.target as HTMLElement).closest<HTMLButtonElement>('.m-vibe');
     const v = VIBES.find((x) => x.id === b?.dataset.vibe);
     if (!current || !v) return;
+    if (v.id !== 'cool' && !unlocked()) return void paywall(`${v.label} is in the full version`);
     if (current.vibe === v.id) delete current.vibe;
     else {
       const moved = v.drums !== drumsOn();
@@ -361,9 +367,6 @@ export function mountMobile(root: HTMLElement): void {
     current.tune = !current.tune;
     refresh();
   });
-
-  // Essentia (in More): the WASM library's extra reading of key and tempo from the raw audio.
-  // Off = our own analysis only (smaller, about twice as fast). Applies to the next listen; Re-listen redoes this take.
 
   // Updates (in More, and a sticker on launch when there is one): the app fetches the newest
   // version itself. On the website the newest always loads, so there it only says which build this is.
@@ -670,6 +673,9 @@ export function mountMobile(root: HTMLElement): void {
     if (starting || view === 'analyzing') return;
     if (layering) await finishLayer(false);
     if (!recorder.isRecording) {
+      if (!unlocked() && (await listRecordings().catch(() => [])).length >= FREE_IDEAS) {
+        return void paywall(`Free keeps ${FREE_IDEAS} ideas. Delete one, or unlock.`);
+      }
       starting = true;
       stopPlayback();
       setView('recording');
@@ -953,7 +959,7 @@ export function mountMobile(root: HTMLElement): void {
       if (!showing) next();
     };
     try {
-      rec.analysis = await analyzeInWorker(rec.samples, rec.sampleRate, 'js', onStage, rec.source ?? 'auto', quality);
+      rec.analysis = await analyzeInWorker(rec.samples, rec.sampleRate, onStage, rec.source ?? 'auto', quality);
       delete rec.editedNotes;
       await saveRecording(rec, false).catch(() => undefined);
       // Let the steps still waiting have their turn, then the last notes of the tune land.
@@ -1210,6 +1216,7 @@ export function mountMobile(root: HTMLElement): void {
   // The wand jams on where home is: each tap moves the song to the next key the melody also fits
   // (G major → E minor → A minor → C major …), and round again with fresh chord colours.
   wandBtn.addEventListener('click', () => {
+    if (!unlocked()) return void paywall('The wand is in the full version');
     const s0 = settings();
     const a = current ? effectiveAnalysis(current) : null;
     if (!current || !s0 || !a) return;
@@ -1450,6 +1457,56 @@ export function mountMobile(root: HTMLElement): void {
   picker.addEventListener('click', (e) => {
     if (e.target === picker) closeSheet(picker);
   });
+
+  // The one-time unlock. Free: the Cool vibe and three ideas. Tapping anything locked opens this.
+  const pay = $<HTMLDivElement>('m-pay');
+  const payBody = $<HTMLDivElement>('m-pay-body');
+  let price: string | null = null;
+  /** Locked things look a little quieter. */
+  function paintLocks(): void {
+    const free = unlocked();
+    vibesEl.querySelectorAll<HTMLElement>('.m-vibe').forEach((b) => b.classList.toggle('m-locked', !free && b.dataset.vibe !== 'cool'));
+    for (const id of ['m-wand', 'm-layer', 'm-export']) $<HTMLElement>(id).classList.toggle('m-locked', !free);
+  }
+  /** Open the unlock sheet; `why` is the one line on top. Returns false (so a gate can `return`). */
+  function paywall(why: string): false {
+    const draw = (note = ''): void => {
+      payBody.innerHTML = `
+        <div class="m-sheet-title"><b>Unlock all</b></div>
+        <p class="m-pay-why">${why}</p>
+        <p class="m-pay-what">Every vibe · Wand · Sing over · MP3 · Unlimited ideas</p>
+        <button class="m-pay-buy" data-buy>Unlock${price ? ` · ${price}` : ''}</button>
+        <div class="m-pay-foot"><span>${note}</span><button class="m-link" data-restore>Restore</button></div>`;
+    };
+    draw();
+    if (!price) void unlockPrice().then((p) => {
+      if (p && !pay.hidden) {
+        price = p;
+        draw();
+      }
+    });
+    payBody.onclick = async (e) => {
+      const t = e.target as HTMLElement;
+      const buy = t.closest('[data-buy]');
+      const restore = t.closest('[data-restore]');
+      if (!buy && !restore) return;
+      pay.classList.add('busy');
+      const ok = buy ? await buyUnlock() : await restoreUnlock();
+      pay.classList.remove('busy');
+      if (ok) {
+        closeSheet(pay);
+        paintLocks();
+        flashHint('unlocked · thank you');
+      } else draw(buy ? '' : 'Nothing to restore');
+    };
+    pay.hidden = false;
+    return false;
+  }
+  pay.addEventListener('click', (e) => {
+    if (e.target === pay) closeSheet(pay);
+  });
+  paintLocks();
+  void initUnlock().then(paintLocks);
 
   // Tap a chord = pick it; swipe it up / down = the next / previous best fit.
   let swipe: { i: number; x: number; y: number; moved: boolean } | null = null;
@@ -2143,6 +2200,7 @@ export function mountMobile(root: HTMLElement): void {
   let exporting = false;
   exportBtn.addEventListener('click', () => {
     if (exporting || !current) return;
+    if (!unlocked()) return void paywall('MP3 is in the full version');
     stopPlayback();
     const lp = loopSpan();
     const passes = on(toggles.loop) ? 2 : 1;
@@ -2380,7 +2438,7 @@ export function mountMobile(root: HTMLElement): void {
     render();
     if (resume && player.playing) void startPlayback(player.position);
   }
-layerBtn.addEventListener('click', () => void (layering ? finishLayer() : startLayer()));
+layerBtn.addEventListener('click', () => void (layering ? finishLayer() : !unlocked() ? paywall('Sing over is in the full version') : startLayer()));
   const laysEl = $<HTMLDivElement>('m-lays');
   function layersChanged(): void {
     if (!current) return;
