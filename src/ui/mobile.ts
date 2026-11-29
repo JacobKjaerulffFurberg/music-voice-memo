@@ -31,6 +31,7 @@ import { Player, type PlayOptions } from './player';
 import { hardTune, tuneVoice } from '../music/tune';
 import { encodeMp3, fileName, handOver, isNativeApp } from '../export/mp3';
 import { buildLabel, checkForUpdate, installApk, installWebUpdate, markAppReady, type UpdateState } from '../app-update';
+import { canMakeClip, type ClipColors, makeClip } from '../export/clip';
 import { buyUnlock, FREE_IDEAS, initUnlock, restoreUnlock, unlocked, unlockPrice } from '../unlock';
 
 
@@ -75,6 +76,7 @@ const TEMPLATE = `
     <span class="m-title" id="m-title" aria-label="Rename"></span>
     <span class="m-top-r">
       <button class="m-icon" id="m-undo" aria-label="Undo" hidden>${ICON.undo}</button>
+      <button class="m-icon" id="m-shr" aria-label="Share" hidden>${ICON.share}</button>
       <button class="m-icon" id="m-adv" aria-label="Settings" aria-pressed="false">${ICON.more}</button>
     </span>
   </header>
@@ -148,9 +150,6 @@ const TEMPLATE = `
         <button class="m-toggle" id="t-melody" aria-pressed="false">Melody</button>
         <button class="m-toggle" id="t-loop" aria-pressed="true">Loop</button>
       </div>
-      <div class="m-track">
-        <button class="m-toggle m-share" id="m-export" aria-label="Save as MP3">${ICON.share}Save as MP3</button>
-      </div>
       <p class="m-sub">Band</p>
       <div class="m-dials">
         <button class="m-dial m-part" id="m-drums" aria-label="Drums" aria-pressed="false">${ICON.drums}</button>
@@ -181,6 +180,15 @@ const TEMPLATE = `
   </div>
   <div class="m-sheet" id="m-song" hidden>
     <div class="m-sheet-panel"><div class="m-sheet-grip"></div><div id="m-song-body"></div></div>
+  </div>
+  <div class="m-sheet" id="m-shr-sheet" hidden>
+    <div class="m-sheet-panel">
+      <div class="m-sheet-grip"></div>
+      <div class="m-shr-rows">
+        <button class="m-shr-row" id="m-clip">${ICON.play}<b>Video</b></button>
+        <button class="m-shr-row" id="m-export">${ICON.share}<b>MP3</b></button>
+      </div>
+    </div>
   </div>
   <div class="m-sheet" id="m-pay" hidden>
     <div class="m-sheet-panel"><div class="m-sheet-grip"></div><div id="m-pay-body"></div></div>
@@ -737,6 +745,7 @@ export function mountMobile(root: HTMLElement): void {
     if (v !== 'result') turnTo(0);
     paintUndo();
     root.querySelector('#m-adv')?.classList.toggle('away', v !== 'result');
+    $<HTMLElement>('m-shr').hidden = v !== 'result';
   }
 
 
@@ -1853,7 +1862,7 @@ export function mountMobile(root: HTMLElement): void {
       payBody.innerHTML = `
         <div class="m-sheet-title"><b>Unlock all</b></div>
         <p class="m-pay-why">${why}</p>
-        <p class="m-pay-what">Every vibe · Wand · Sing over · MP3 · Unlimited ideas</p>
+        <p class="m-pay-what">Every vibe · Wand · Sing over · MP3 · Videos without the mark · Unlimited ideas</p>
         <button class="m-pay-buy" data-buy>Unlock${price ? ` · ${price}` : ''}</button>
         <div class="m-pay-foot"><span>${note}</span><button class="m-link" data-restore>Restore</button></div>`;
     };
@@ -2533,6 +2542,16 @@ export function mountMobile(root: HTMLElement): void {
     playBtn.setAttribute('aria-label', 'Stop');
     follow();
   }
+  // Share: the header button opens a small sheet, Video or MP3.
+  const shareSheet = $<HTMLDivElement>('m-shr-sheet');
+  $<HTMLButtonElement>('m-shr').addEventListener('click', () => {
+    if (!current || exporting) return;
+    shareSheet.hidden = false;
+  });
+  shareSheet.addEventListener('click', (e) => {
+    if (e.target === shareSheet) closeSheet(shareSheet);
+  });
+
   // Export: what you hear, as an MP3, on whole bars so it drops into anything and loops clean.
   // Loop on: the loop twice over. Loop off: the whole idea once, from its first bar line to the
   // bar line after the last note. Then the last chord rings out.
@@ -2540,8 +2559,7 @@ export function mountMobile(root: HTMLElement): void {
   let exporting = false;
   exportBtn.addEventListener('click', () => {
     if (exporting || !current) return;
-    closeSheet(settingsSheet);
-    advBtn.setAttribute('aria-pressed', 'false');
+    closeSheet(shareSheet);
     if (!unlocked()) return void paywall('MP3 is in the full version');
     stopPlayback();
     const lp = loopSpan();
@@ -2553,10 +2571,86 @@ export function mountMobile(root: HTMLElement): void {
       return player.render(p.samples, p.sampleRate, p.o, passes, progress);
     });
   });
+
+  // The video: the hum, then the beat with the melody moving to it, then the name. Free for
+  // everyone (it's how others find the app); the free version has a small mark in the corner.
+  $<HTMLButtonElement>('m-clip').addEventListener('click', () => {
+    if (exporting || !current) return;
+    closeSheet(shareSheet);
+    const s = settings();
+    const rec = take();
+    const lp = loopSpan();
+    if (!s || !rec || !lp || shown.length === 0) return;
+    if (!canMakeClip()) return void flashHint("this phone can't make videos yet");
+    stopPlayback();
+    // At most about 24 s of beat: whole bars from the start of the loop.
+    const bar = (4 * 60) / s.bpm;
+    const bars = Math.max(1, Math.min(Math.round((lp[1] - lp[0]) / bar), Math.floor(24 / bar)));
+    const loop: [number, number] = [lp[0], lp[0] + bars * bar];
+    const p = playOptions(loop[0], loop);
+    if (!p) return;
+    // The hum: the first few sung notes, up to about three seconds.
+    const sorted = [...shown].sort((a, b) => a.start - b.start);
+    const from = Math.max(0, sorted[0].start - 0.12);
+    const third = sorted[Math.min(2, sorted.length - 1)];
+    const to = Math.min(from + 3.2, Math.max(from + 1.2, third.start + third.duration + 0.15));
+    const tr = rec.analysis?.pitch;
+    const pitch = tr ? { midi: Float32Array.from(smoothPitch(tr, (rec.analysis?.tuning.cents ?? 0) / 100)), hopSec: tr.hopSec } : undefined;
+    const cs = getComputedStyle(document.documentElement);
+    const v = (n: string): string => cs.getPropertyValue(n).trim();
+    const colors: ClipColors = { bg: v('--bg'), surface: v('--surface'), s2: v('--surface-2'), muted: v('--muted'), accent: v('--accent'), keys: v('--keys'), note: v('--note'), line: v('--line') };
+    const vibe = (['cool', 'soft', 'dream', 'dark'] as const).find((x) => x === document.documentElement.dataset.vibe) ?? 'cool';
+    const name = current.name;
+    const sub = `${s.key?.name ?? ''}${s.key ? ' · ' : ''}${Math.round(s.bpm)} bpm`;
+    const notes = shown.map((n) => ({ midi: n.midi, start: n.start, duration: n.duration }));
+    const chordList = chords.map((c) => ({ name: c.name, start: c.start, duration: c.duration }));
+    exportFile(fileName(name, 'mp4'), async (progress, word) => {
+      await renderLock;
+      const beat = await player.render(p.samples, p.sampleRate, p.o, 1, (f) => progress(0.35 * f));
+      word('drawing the notes');
+      return makeClip(
+        {
+          name,
+          sub,
+          bpm: s.bpm,
+          firstBeat: s.firstBeatMs / 1000,
+          notes,
+          chords: chordList,
+          drums: p.o.drums,
+          vibe,
+          colors,
+          hum: { samples: p.samples, sampleRate: p.sampleRate, from, to },
+          pitch,
+          beat,
+          lead: 0.05,
+          loopStart: loop[0],
+          loopLen: loop[1] - loop[0],
+          mark: !unlocked(),
+        },
+        (f) => {
+          progress(0.35 + 0.65 * f);
+          if (f > 0.7) word('wrapping your video');
+        },
+      );
+    });
+  });
+
   /** Make the sound (`make` reports how far it got, 0–1), press it into an MP3 and offer to share it. */
   function exportAudio(name: string, make: (progress: (f: number) => void) => Promise<AudioBuffer>): void {
+    exportFile(name, async (progress, word) => {
+      // Rendering is most of the work (to 75%), then the MP3.
+      const buf = await make((f) => {
+        progress(0.75 * f);
+        if (f > 0.5) word('pressing the vinyl');
+      });
+      word('wrapping your mp3');
+      const channels = Array.from({ length: buf.numberOfChannels }, (_, ch) => buf.getChannelData(ch));
+      return encodeMp3({ sampleRate: buf.sampleRate, channels }, 192, (f) => progress(0.75 + 0.25 * f));
+    });
+  }
+  /** Make a file (`make` reports how far it got, 0–1, and what it's doing), then offer to share it. */
+  function exportFile(name: string, make: (progress: (f: number) => void, word: (w: string) => void) => Promise<Blob>): void {
     exporting = true;
-    exportBtn.classList.add('busy');
     // The same little tune as while listening: one note lands per tenth of the work, the words follow the steps.
     busy.hidden = false;
     busyActs.hidden = true;
@@ -2579,17 +2673,10 @@ export function mountMobile(root: HTMLElement): void {
     }, 50);
     void (async () => {
       try {
-        // Rendering is most of the work (to 75%), then the MP3.
-        const buf = await make((f) => {
-          done = 0.75 * f;
-          if (f > 0.5) word('pressing the vinyl');
-        });
-        word('wrapping your mp3');
-        const channels = Array.from({ length: buf.numberOfChannels }, (_, ch) => buf.getChannelData(ch));
-        const blob = await encodeMp3({ sampleRate: buf.sampleRate, channels }, 192, (f) => (done = 0.75 + 0.25 * f));
+        const blob = await make((f) => (done = f), word);
         done = 1.05;
         await new Promise((r) => setTimeout(r, 450));
-        // Sharing needs a fresh tap (the one on MP3 is too long ago by now): offer it.
+        // Sharing needs a fresh tap (the one on Share is too long ago by now): offer it.
         word('ready');
         busyWord.classList.add('ready');
         busyShare.textContent = isNativeApp() || typeof navigator.canShare === 'function' ? 'Share' : 'Save';
@@ -2608,7 +2695,6 @@ export function mountMobile(root: HTMLElement): void {
       } finally {
         clearInterval(tick);
         exporting = false;
-        exportBtn.classList.remove('busy');
       }
     })();
   }

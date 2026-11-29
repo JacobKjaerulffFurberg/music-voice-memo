@@ -1869,6 +1869,38 @@ body {
   font-size: 13px;
 }
 
+/* Share: two big rows, Video and MP3. */
+.m-shr-rows {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  padding: 4px 10px max(14px, env(safe-area-inset-bottom));
+}
+.m-shr-row {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 96px;
+  border-radius: 20px;
+  background: var(--surface-2);
+  color: var(--fg);
+}
+.m-shr-row svg {
+  width: 26px;
+  height: 26px;
+  color: var(--accent);
+}
+.m-shr-row b {
+  font-family: var(--serif);
+  font-size: 17px;
+  font-weight: 500;
+}
+.m-shr-row:active {
+  background: var(--faint);
+}
+
 /* Settings: one sheet, grouped (song · band · sound · phone), each group a small heading and its rows. */
 .m-set {
   display: flex;
