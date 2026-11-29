@@ -76,18 +76,23 @@ export interface Warp {
   phrases: { from: number; to: number; ratio: number }[];
 }
 
-/** Slide each sung phrase onto the grid and stretch it gently so its notes land on it. */
+/**
+ * Slide each sung phrase onto the grid and stretch it gently so its notes land on it. `strength`
+ * (0–1) is how far: 0 leaves the singing as sung, 1 puts it right on the grid.
+ */
 export function alignToGrid(
   samples: Float32Array,
   sampleRate: number,
   notes: { start: number; duration: number }[],
   bpm: number,
   firstBeatSec: number,
+  strength = 1,
 ): Warp {
   const dur = samples.length / sampleRate;
   const identity: Warp = { samples, durationSec: dur, map: (t) => t, phrases: [] };
   const sorted = [...notes].sort((a, b) => a.start - b.start);
-  if (sorted.length === 0 || !(bpm > 0)) return identity;
+  const k = Math.max(0, Math.min(1, strength));
+  if (sorted.length === 0 || !(bpm > 0) || k === 0) return identity;
 
   const unit = 60 / bpm / 2; // eighth notes
   const off = (t: number): number => {
@@ -123,7 +128,7 @@ export function alignToGrid(
     if (b - a < 0.05) return;
 
     // Best even stretch for this phrase: the one that puts its note starts nearest the grid.
-    const T0 = snap(t0);
+    const T0 = t0 + k * (snap(t0) - t0);
     let ratio = 1;
     if (g.length > 1) {
       let bestCost = Infinity;
@@ -144,6 +149,7 @@ export function alignToGrid(
         }
       }
     }
+    ratio = 1 + k * (ratio - 1);
     // Slide to the grid; if that would run into the phrase before, take the next grid line.
     let outStart = T0 - (t0 - a) * ratio;
     while (outStart < prevOutEnd - 1e-6) outStart += unit;

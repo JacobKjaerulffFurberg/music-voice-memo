@@ -68,6 +68,19 @@ describe('lo-fi: align to grid', () => {
     expect(onsetAfter(w.samples, 1.2)).toBeCloseTo(2.0, 1);
   });
 
+  it('pulls only as far as asked: as sung, halfway, right on', () => {
+    const notes = [
+      { start: 0.5, duration: 0.4, hz: 220 },
+      { start: 2.09, duration: 0.4, hz: 247 },
+    ];
+    const audio = sing(notes, 3.2);
+    const none = alignToGrid(audio, SR, notes, bpm, first, 0);
+    expect(none.samples).toBe(audio);
+    expect(none.map(2.09)).toBeCloseTo(2.09, 5);
+    expect(alignToGrid(audio, SR, notes, bpm, first, 0.5).map(2.09)).toBeCloseTo(2.045, 2);
+    expect(alignToGrid(audio, SR, notes, bpm, first, 1).map(2.09)).toBeCloseTo(2.0, 2);
+  });
+
   it('stretches a dragging phrase so its notes land on the grid', () => {
     // Sung 5 % slow: notes 0.2625 s apart instead of 0.25.
     const notes = [0, 1, 2, 3, 4, 5].map((k) => ({ start: 0.5 + k * 0.2625, duration: 0.2, hz: 220 }));

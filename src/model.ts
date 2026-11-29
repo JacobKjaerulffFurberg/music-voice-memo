@@ -62,6 +62,8 @@ export interface StoredRecording {
   chroma?: number;
   /** Phone page: lo-fi drums on, with the recording slid and stretched onto their grid. */
   drums?: boolean;
+  /** Phone page: how far the singing is pulled onto the drums' grid. 0 as sung · 1 a little · 2 most of the way · 3 right on it (default). */
+  snap?: number;
   /** Phone page: chords play along (default on; false = off). */
   keys?: boolean;
   /** Phone page: how much the drums / the piano do. 0 sparse · 1 normal (default) · 2 busy. */

@@ -29,18 +29,7 @@ export function mountBackdrop(beat: () => number | null): Backdrop {
   const grain = document.createElement('div');
   grain.className = 'bd-grain';
   grain.setAttribute('aria-hidden', 'true');
-  const shapes = document.createElement('div');
-  shapes.className = 'bd-shapes';
-  shapes.setAttribute('aria-hidden', 'true');
-  // A few thin outlines that float and turn very slowly (CSS only: no work per frame).
-  shapes.innerHTML = [
-    '<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="46"/></svg>',
-    '<svg viewBox="0 0 100 100"><path d="M50 6 L94 84 L6 84 Z"/></svg>',
-    '<svg viewBox="0 0 100 100"><rect x="14" y="14" width="72" height="72" rx="6"/></svg>',
-    '<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="46"/><circle cx="50" cy="50" r="30"/></svg>',
-    '<svg viewBox="0 0 100 100"><path d="M8 50 H92"/></svg>',
-  ].join('');
-  document.body.prepend(light, shapes, grain);
+  document.body.prepend(light, grain);
   const c = light.getContext('2d', { alpha: true });
 
   // The grain: one grain per device pixel, light and dark specks, warm.

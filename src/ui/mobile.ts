@@ -157,6 +157,9 @@ const TEMPLATE = `
         <button class="m-feel" id="m-keysfeel" aria-label="How much the piano does">${ICON.keys}<span class="m-pips" id="m-keysfeel-pips"></span></button>
         <button class="m-feel" id="m-genre" aria-label="Genre">Lo-fi</button>
       </div>
+      <div class="m-track">
+        <button class="m-feel m-snap" id="m-snap" aria-label="On the beat"><span>On the beat</span><span class="m-pips" id="m-snap-pips"></span></button>
+      </div>
       <p class="m-sub">Sound</p>
       <div class="m-track">
         <button class="m-toggle" id="t-voice" aria-pressed="true">Voice</button>
@@ -358,6 +361,16 @@ export function mountMobile(root: HTMLElement): void {
   });
   // How much each player does, per take: 0 sparse · 1 normal (default) · 2 busy.
   const FEEL = ['Super chill', 'Normal', 'Busy'];
+  // How far the singing is pulled onto the beat (with the drums on): as sung … right on it.
+  const SNAP = ['as sung', 'a little', 'mostly', 'right on it'];
+  const SNAP_PULL = [0, 0.35, 0.7, 1];
+  const snapOfRec = (r: StoredRecording | null): number => Math.max(0, Math.min(3, r?.snap ?? 3));
+  $<HTMLButtonElement>('m-snap').addEventListener('click', () => {
+    if (!current) return;
+    current.snap = (snapOfRec(current) + 1) % 4;
+    flashHint(`on the beat: ${SNAP[current.snap]}`);
+    refresh();
+  });
   const feelOf = (v: number | undefined): number => Math.max(0, Math.min(2, v ?? 1));
   $<HTMLButtonElement>('m-drumfeel').addEventListener('click', () => {
     if (!current) return;
@@ -1154,10 +1167,10 @@ export function mountMobile(root: HTMLElement): void {
     const rec = rec0;
     if (!drumsOn(rec) || !rec.analysis) return rec;
     const s0 = effectiveSettings(rec.analysis, rec.overrides);
-    const key = `${rec.id}|${s0.bpm}|${s0.firstBeatMs}`;
+    const key = `${rec.id}|${s0.bpm}|${s0.firstBeatMs}|${snapOfRec(rec0)}`;
     if (!lofi || lofi.src !== rec.analysis || lofi.key !== key) {
       const a = rec.analysis;
-      const w = alignToGrid(rec.samples, rec.sampleRate, a.notes, s0.bpm, s0.firstBeatMs / 1000);
+      const w = alignToGrid(rec.samples, rec.sampleRate, a.notes, s0.bpm, s0.firstBeatMs / 1000, SNAP_PULL[snapOfRec(rec0)]);
       lofi = {
         src: a,
         key,
@@ -1252,6 +1265,11 @@ export function mountMobile(root: HTMLElement): void {
       // One dot = super chill, two = normal, three = busy.
       $<HTMLElement>(`${id}-pips`).innerHTML = [0, 1, 2].map((k) => `<i class="${k <= v ? 'hot' : ''}"></i>`).join('');
     }
+    const sn = snapOfRec(current);
+    const snapBtn = $<HTMLElement>('m-snap');
+    snapBtn.setAttribute('aria-label', `On the beat: ${SNAP[sn]}`);
+    snapBtn.classList.toggle('off', !drumsOn());
+    $<HTMLElement>('m-snap-pips').innerHTML = [1, 2, 3].map((k) => `<i class="${k <= sn ? 'hot' : ''}"></i>`).join('');
     const inSong = songParts.length > 1;
     if (!renaming) title.textContent = rec.name + (inSong ? ` · ${rec.part ?? 'Verse'}` : '') + (rec.analysis.quality === 'high' ? ' ✦' : '');
     const partsN = $<HTMLElement>('m-parts-n');
@@ -1465,6 +1483,7 @@ export function mountMobile(root: HTMLElement): void {
   }
   /** In a word, what an undo step changes back. */
   const UNDO_WORDS: Record<string, string> = {
+    snap: 'on the beat',
     name: 'name', wand: 'wand', spice: 'spice', chill: 'chill', chordEdits: 'chord', editedNotes: 'note',
     overrides: 'key / tempo', vibe: 'vibe', genre: 'genre', drums: 'drums', keys: 'chords on/off',
     drumFeel: 'drums feel', keysFeel: 'piano feel', dust: 'dust', rain: 'rain', tune: 'tune', voiceFx: 'voice fx', trim: 'trim',

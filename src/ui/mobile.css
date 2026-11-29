@@ -1807,39 +1807,8 @@ body {
   67% { transform: translate(9px, 31px); }
   83% { transform: translate(37px, -17px); }
 }
-/* Thin outlines in the dark, barely there: they float and turn over minutes. */
-.bd-shapes {
-  position: fixed;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  overflow: hidden;
-}
-.bd-shapes svg {
-  position: absolute;
-  fill: none;
-  stroke: var(--line);
-  stroke-width: 0.6;
-  vector-effect: non-scaling-stroke;
-  opacity: 0.07;
-  animation: bd-float 120s ease-in-out infinite alternate;
-}
-.bd-shapes svg * {
-  vector-effect: non-scaling-stroke;
-}
-.bd-shapes svg:nth-child(1) { width: 220px; height: 220px; left: -60px; top: 14%; animation-duration: 140s; }
-.bd-shapes svg:nth-child(2) { width: 90px; height: 90px; right: 12%; top: 8%; --spin: -50deg; animation-duration: 110s; animation-delay: -40s; }
-.bd-shapes svg:nth-child(3) { width: 70px; height: 70px; left: 18%; bottom: 16%; --spin: 70deg; animation-duration: 95s; animation-delay: -20s; }
-.bd-shapes svg:nth-child(4) { width: 300px; height: 300px; right: -120px; bottom: -40px; opacity: 0.05; animation-duration: 170s; animation-delay: -70s; }
-.bd-shapes svg:nth-child(5) { width: 120px; height: 120px; left: 55%; top: 44%; --spin: 30deg; opacity: 0.05; animation-duration: 130s; animation-delay: -55s; }
-@keyframes bd-float {
-  from { transform: translate(0, 0) rotate(0deg); }
-  50% { transform: translate(18px, -26px) rotate(calc(var(--spin, 25deg) * 0.5)); }
-  to { transform: translate(-14px, 22px) rotate(var(--spin, 25deg)); }
-}
 @media (prefers-reduced-motion: reduce) {
-  .bd-grain,
-  .bd-shapes svg {
+  .bd-grain {
     animation: none;
   }
 }
@@ -2363,4 +2332,13 @@ body {
   background: color-mix(in srgb, var(--accent) 22%, var(--surface));
   color: var(--fg);
   font-size: 14px;
+}
+
+/* On the beat: how far the singing is pulled onto the drums (it only matters with the drums on). */
+.m-snap {
+  gap: 10px;
+  font-family: var(--serif);
+}
+.m-snap.off {
+  opacity: 0.4;
 }
