@@ -63,6 +63,7 @@ const ICON = {
   parts: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3.5" width="16" height="5" rx="1.6"/><rect x="4" y="10.5" width="16" height="5" rx="1.6"/><path d="M12 17.5v4M10 19.5h4"/></svg>',
   plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
   grip: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="7" r="1.5"/><circle cx="15" cy="7" r="1.5"/><circle cx="9" cy="12" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="9" cy="17" r="1.5"/><circle cx="15" cy="17" r="1.5"/></svg>',
+  beat: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M5 5v14M12 5v14M19 5v14" opacity=".45"/><circle cx="12" cy="12" r="3.2" fill="currentColor" stroke="none"/><path d="M7.2 12h1.4"/></svg>',
   swing: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="4.5" cy="16" r="2.1"/><circle cx="13" cy="16" r="2.1"/><circle cx="19.5" cy="16" r="2.1"/><path d="M4.5 10.5q4.25-5 8.5 0q3.25-3.6 6.5 0" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
   cup: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h13v4a6 6 0 0 1-6 6H10a6 6 0 0 1-6-6z"/><path d="M17 11h1.5a2.5 2.5 0 0 1 0 5H16.5"/><path d="M8 3c-.6 1 .6 2 0 3M12 3c-.6 1 .6 2 0 3"/></svg>',
 };
@@ -99,6 +100,7 @@ const TEMPLATE = `
       <button class="m-vfx" id="m-vfx" aria-label="Voice effects">${ICON.sparkle}<span class="m-pips" id="m-vfx-pips"></span></button>
       <button class="m-chill" id="m-chill" aria-label="Chill the chords">${ICON.cup}<span class="m-pips" id="m-chill-pips"></span></button>
       <button class="m-swing" id="m-swing" aria-label="Swing">${ICON.swing}<span class="m-pips" id="m-swing-pips"></span></button>
+      <button class="m-snap" id="m-snap" aria-label="On the beat">${ICON.beat}<span class="m-pips" id="m-snap-pips"></span></button>
       <button class="m-wand" id="m-wand" aria-label="Magic wand: a new take on the whole beat">${ICON.wand}</button>
       <div class="m-pager" id="m-pager"></div>
       <div class="m-toast" id="m-toast" aria-live="polite"></div>
@@ -159,9 +161,6 @@ const TEMPLATE = `
         <button class="m-feel" id="m-drumfeel" aria-label="How much the drums do">${ICON.drums}<span class="m-pips" id="m-drumfeel-pips"></span></button>
         <button class="m-feel" id="m-keysfeel" aria-label="How much the piano does">${ICON.keys}<span class="m-pips" id="m-keysfeel-pips"></span></button>
         <button class="m-feel" id="m-genre" aria-label="Genre">Lo-fi</button>
-      </div>
-      <div class="m-track">
-        <button class="m-feel m-snap" id="m-snap" aria-label="On the beat"><span>On the beat</span><span class="m-pips" id="m-snap-pips"></span></button>
       </div>
       <p class="m-sub">Sound</p>
       <div class="m-track">
@@ -2134,6 +2133,30 @@ export function mountMobile(root: HTMLElement): void {
       }
     }
 
+    // On the beat: the beat lines through the melody, as clear as the singing is pulled onto them,
+    // and from where each note was sung a thin thread to where it now lands.
+    const pull = drumsOn() ? SNAP_PULL[snapOfRec(current)] : 0;
+    if (pull > 0) {
+      const beat = 60 / s.bpm;
+      const fb = s.firstBeatMs / 1000;
+      const [t0, t1] = [g.t(0), g.t(g.W)];
+      c.fillStyle = col.faint;
+      c.globalAlpha = 0.25 + 0.5 * pull;
+      for (let k = Math.ceil((t0 - fb) / beat); fb + k * beat <= t1; k++) c.fillRect(Math.round(g.x(fb + k * beat)), HEAD, 1, g.H - HEAD - 14);
+      c.globalAlpha = 1;
+    }
+    const sungAt = new Map<number, number>();
+    if (pull > 0 && lofi?.src && lofi.src === current?.analysis) {
+      // The take as a whole slides onto the grid; the threads show each note's own pull on top of that.
+      const to = lofi.analysis.notes;
+      const d = lofi.src.notes.map((n, k) => (to[k] ? to[k].start - n.start : 0)).sort((p, q) => p - q);
+      const slide = d[Math.floor(d.length / 2)] ?? 0;
+      lofi.src.notes.forEach((n, k) => {
+        const m = to[k];
+        if (m && Math.abs(m.start - n.start - slide) > 0.015) sungAt.set(Math.round(m.start * 1000), n.start + slide);
+      });
+    }
+
     // Notes as soft pills: the melody the chords follow. Dotted = where a note was
     // heard before it was pulled into the key (tap it to put the note there).
     const rowH = Math.max(8, Math.min(18, (g.y(g.lo) - g.y(g.lo + 1)) * 0.95));
@@ -2160,6 +2183,16 @@ export function mountMobile(root: HTMLElement): void {
         c.fillStyle = tone;
         c.font = '600 10px system-ui, sans-serif';
         c.fillText(noteName(held && drag ? drag.midi : n.midi).replace(/-?\d+$/, ''), x0 + 2, yy - rowH / 2 - 6);
+      }
+      const sung = held ? undefined : sungAt.get(Math.round(n.start * 1000));
+      if (sung !== undefined) {
+        const xs = g.x(sung);
+        c.globalAlpha = 0.55;
+        c.fillStyle = tone;
+        c.fillRect(Math.min(xs, x0 + 1), yy - 0.5, Math.abs(x0 + 1 - xs), 1);
+        c.beginPath();
+        c.arc(xs, yy, 1.8, 0, Math.PI * 2);
+        c.fill();
       }
       const gh = held ? undefined : ghosts.find((x) => x.i === i);
       if (gh) {

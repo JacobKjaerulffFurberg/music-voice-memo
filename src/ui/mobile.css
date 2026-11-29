@@ -1298,6 +1298,7 @@ body::after {
 /* Chill: on the other corner of the melody from the wand. Fewer chord changes per tap. */
 .m-chill,
 .m-swing,
+.m-snap,
 .m-vfx,
 .m-tune {
   position: absolute;
@@ -1355,12 +1356,14 @@ body::after {
 }
 .m-chill .m-pips,
 .m-swing .m-pips,
+.m-snap .m-pips,
 .m-tune .m-pips {
   display: flex;
   gap: 3px;
 }
 .m-chill .m-pips i,
 .m-swing .m-pips i,
+.m-snap .m-pips i,
 .m-tune .m-pips i {
   width: 5px;
   height: 5px;
@@ -1369,6 +1372,7 @@ body::after {
 }
 .m-chill .m-pips i.hot,
 .m-swing .m-pips i.hot,
+.m-snap .m-pips i.hot,
 .m-tune .m-pips i.hot {
   background: var(--note);
 }
@@ -1378,6 +1382,7 @@ body::after {
 }
 .m-chill:active,
 .m-swing:active,
+.m-snap:active,
 .m-tune:active {
   transform: scale(0.94);
 }
@@ -2339,10 +2344,16 @@ body {
   font-size: 14px;
 }
 
-/* On the beat: how far the singing is pulled onto the drums (it only matters with the drums on). */
+/* On the beat: right above the wand, across from swing (the timing pair). Only matters with drums. */
 .m-snap {
-  gap: 10px;
-  font-family: var(--serif);
+  left: auto;
+  right: 10px;
+  bottom: 70px;
+  color: var(--fg);
+}
+.m-snap svg {
+  width: 24px;
+  height: 24px;
 }
 .m-snap.off {
   opacity: 0.4;
