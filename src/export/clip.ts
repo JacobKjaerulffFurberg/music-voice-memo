@@ -626,6 +626,60 @@ export function clipPainter(i: ClipInput, scale = 3): { duration: number; draw: 
     }
   }
 
+  /** The voice as sung, smoothed once (MIDI per hop, NaN where nothing was sung). */
+  const voice: Float32Array | null = (() => {
+    if (!i.pitch) return null;
+    const m = i.pitch.midi;
+    const out = new Float32Array(m.length).fill(NaN);
+    for (let k = 0; k < m.length; k++) {
+      if (!Number.isFinite(m[k])) continue;
+      let s = 0;
+      let n = 0;
+      for (let j = Math.max(0, k - 3); j <= Math.min(m.length - 1, k + 3); j++) {
+        if (!Number.isFinite(m[j]) || Math.abs(m[j] - m[k]) > 1) continue;
+        s += m[j];
+        n++;
+      }
+      out[k] = s / n;
+    }
+    return out;
+  })();
+  /**
+   * The recording over the notes it became: the sung line runs with the song, clear up to the
+   * playhead (as it's heard) and faint ahead of it, so you see what you sang, what was found in it
+   * and the beat all at once.
+   */
+  function sung(g: Ctx, now: number): void {
+    if (!voice || !i.pitch) return;
+    const hop = i.pitch.hopSec;
+    const s0 = now - ((HEAD + 12) / PX) * beat;
+    const s1 = now + ((W - HEAD + 12) / PX) * beat;
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+    g.lineWidth = 1.5;
+    for (const ahead of [false, true]) {
+      const a = ahead ? Math.max(now, s0) : s0;
+      const b = ahead ? s1 : now;
+      if (b <= a) continue;
+      g.strokeStyle = rgba(C.line, ahead ? 0.16 : V === 'dark' ? 0.45 : 0.6);
+      g.beginPath();
+      let pen = false;
+      for (let k = Math.max(0, Math.floor(a / hop)); k <= Math.min(voice.length - 1, Math.ceil(b / hop)); k++) {
+        const m = voice[k];
+        if (!Number.isFinite(m)) {
+          pen = false;
+          continue;
+        }
+        const x = xOf(Math.min(b, Math.max(a, k * hop)), now);
+        const y = Math.min(BOT + 16, Math.max(TOP - 8, yOf(m)));
+        if (pen) g.lineTo(x, y);
+        else g.moveTo(x, y);
+        pen = true;
+      }
+      g.stroke();
+    }
+  }
+
   function roll(g: Ctx, t: number, kickK: number): void {
     const now = takeAt(t);
     const beats = (now - i.firstBeat) / beat;
@@ -697,6 +751,7 @@ export function clipPainter(i: ClipInput, scale = 3): { duration: number; draw: 
     g.textBaseline = 'middle';
     for (const n of notes) notePill(g, n, now);
     g.textBaseline = 'alphabetic';
+    sung(g, now);
     g.globalAlpha = inA;
     g.fillStyle = C.accent;
     g.beginPath();
