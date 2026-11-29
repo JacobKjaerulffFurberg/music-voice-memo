@@ -135,12 +135,23 @@ describe('groove: bossa and dream', () => {
     expect(bossa([], 120, 0, 4)).toEqual([]);
   });
 
-  it('the sparse feel is a ballad: one string at a time in even 8ths, root on 1 and 3', () => {
-    const notes = bossa(chords, 120, 0, 4, 0);
-    const picked = notes.filter((n) => !n.bass && n.start < 2);
-    expect(picked.map((n) => Math.round(n.start / 0.125))).toEqual([2, 4, 6, 10, 12, 14]);
-    expect(picked.map((n) => n.midi)).toEqual([60, 64, 67, 64, 67, 64]);
-    expect(notes.filter((n) => n.bass).map((n) => n.midi)).toEqual([36, 36, 41, 41]);
+  it('the sparse feel is a ballad played by a person: picked chord tones, root on 1, no two bars alike', () => {
+    const long = Array.from({ length: 8 }, (_, i) => chord(i * 2, 2, i % 2 ? 5 : 0, i % 2 ? [60, 65, 69] : [60, 64, 67]));
+    const notes = bossa(long, 120, 0, 16, 0);
+    // Every picked note belongs to the chord sounding then.
+    for (const n of notes.filter((x) => !x.bass)) {
+      const c = long.find((x) => n.start >= x.start - 0.05 && n.start < x.start + x.duration + 0.05)!;
+      expect(c.voicing.some((m) => m % 12 === n.midi % 12) || long.some((x) => x.voicing.includes(n.midi))).toBe(true);
+    }
+    // The root on (about) beat 1 of every bar.
+    for (let k = 0; k < 8; k++) expect(notes.some((n) => n.bass && Math.abs(n.start - 2 * k) < 0.06)).toBe(true);
+    // Bars are picked in different ways, and velocities spread like a hand, not a sequencer.
+    const shape = (k: number): string => notes.filter((n) => !n.bass && n.start >= 2 * k && n.start < 2 * k + 2).map((n) => Math.round((n.start - 2 * k) / 0.125)).join();
+    expect(new Set([0, 1, 2, 3, 4, 5, 6, 7].map(shape)).size).toBeGreaterThan(3);
+    const v = notes.filter((n) => !n.bass).map((n) => n.velocity);
+    expect(Math.max(...v) / Math.min(...v)).toBeGreaterThan(1.6);
+    // The same take plays the same way every time.
+    expect(bossa(long, 120, 0, 16, 0)).toEqual(notes);
     expect(bossaDrums(120, 0, 2, 0).filter((h) => h.kind === 'kick').map((h) => h.time)).toEqual([0, 1]);
   });
 
@@ -150,14 +161,22 @@ describe('groove: bossa and dream', () => {
     expect(d.length).toBe(plain.length); // always the sparsest beat, whatever the feel
     expect(Math.max(...d.map((h) => h.velocity))).toBeLessThan(Math.max(...plain.map((h) => h.velocity)));
     expect(grooveTempo('dream', 149)).toBe(74.5);
-    const p = pads(chords, 4, 0);
+    const p = pads(chords, 4, 0).filter((n) => !n.bell);
     expect(p.filter((n) => n.start === 0).map((n) => n.midi)).toEqual([36, 60, 64, 67]);
     expect(p.every((n) => n.duration > 2)).toBe(true);
     expect(p.every((n) => n.duration < 2.5)).toBe(true); // and lets go soon after
     // The normal feel adds weight underneath, nothing on top.
-    const more = pads(chords, 4, 1);
+    const more = pads(chords, 4, 1).filter((n) => !n.bell);
     expect(more.length).toBe(p.length + 2);
     expect(Math.max(...more.map((n) => n.midi))).toBe(69);
+    // Twinkles: a few high chord tones per chord, off the beat.
+    const bells = pads(chords, 4, 1, 120).filter((n) => n.bell);
+    expect(bells.length).toBeGreaterThan(0);
+    for (const b of bells) {
+      expect(b.midi).toBeGreaterThanOrEqual(79);
+      const c = chords.find((x) => b.start >= x.start && b.start < x.start + x.duration)!;
+      expect(c.voicing.map((m) => m % 12)).toContain(b.midi % 12);
+    }
   });
 });
 
@@ -167,21 +186,26 @@ describe('groove: bass', () => {
 
   it('plays the root as each chord lands, low and round', () => {
     const b = bassLine('lofi', two, 60, 0, 8, 0);
-    expect(b.map((n) => [n.start, n.midi])).toEqual([
-      [0, 36],
-      [4, 41],
-    ]);
+    expect(b.map((n) => n.midi)).toEqual([36, 41]);
+    // A hair behind the beat, like a player.
+    b.forEach((n, i) => {
+      expect(n.start - 4 * i).toBeGreaterThan(0.004);
+      expect(n.start - 4 * i).toBeLessThan(0.03);
+    });
     expect(b.every((n) => n.midi >= 33 && n.midi <= 45 && n.bass)).toBe(true);
     expect(b.every((n) => n.duration <= 1.6 + 1e-9)).toBe(true); // a bass note, not a pad
   });
 
   it('adds beat 3 at the normal feel, the fifth and a walk-up when busy', () => {
-    const normal = bassLine('lofi', two, 60, 0, 8, 1);
-    expect(normal.map((n) => n.start)).toEqual([0, 2, 4, 6]);
-    expect(normal[1].midi).toBe(36);
+    const near = <T extends { start: number }>(ns: T[], t: number): T | undefined => ns.find((n) => Math.abs(n.start - t) < 0.04);
+    const normal = bassLine('lofi', two, 60, 0, 8, 1).filter((n) => n.velocity > 0.35); // ghost notes aside
+    expect(normal.map((n) => Math.round(n.start))).toEqual([0, 2, 4, 6]);
+    expect(normal[1].midi % 12).toBe(0); // C (maybe popped up an octave)
     const busy = bassLine('lofi', two, 60, 0, 8, 2);
-    expect(busy.find((n) => n.start === 2)?.midi).toBe(43); // G under C
-    expect(busy.find((n) => n.start === 3.5)?.midi).toBe(40); // E, just below the F that comes next
+    expect(near(busy, 2)?.midi).toBe(43); // G under C
+    expect(near(busy, 3.5)?.midi).toBe(40); // E, just below the F that comes next
+    // Not a sequencer: the velocities differ.
+    expect(new Set(normal.map((n) => n.velocity.toFixed(3))).size).toBe(normal.length);
   });
 
   it('holds one root per chord in Dream, and leaves Latin and bossa their own bass', () => {

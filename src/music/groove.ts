@@ -174,6 +174,8 @@ export interface CompNote {
   velocity: number;
   /** Left hand / bass: held, not stabbed. */
   bass?: boolean;
+  /** A small high bell note over the top (Dream's twinkles). */
+  bell?: boolean;
 }
 
 /**
@@ -254,6 +256,31 @@ export function montuno(chords: Chord[], bpm: number, firstBeatSec: number, endS
 /** The bossa rim click (and the guitar's chords with it), in 16ths of the groove bar. */
 export const BOSSA = [0, 3, 6, 10, 13];
 
+/** A seeded 0..1 random stream: the same take always plays the same way, but no two bars alike. */
+export function seeded(seed: number): () => number {
+  let a = (seed * 2654435761) >>> 0 || 1;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * The ways a hand picks a chord in the ballad, one bar each, never the same twice in a row.
+ * Each: [16th step (fractions = pushed or dragged), string (0 = lowest of the top three, 3 = all of them), weight].
+ */
+const BALLAD: Record<string, [number, number, number][]> = {
+  up: [[2, 0, 0.8], [4, 1, 0.9], [6, 2, 1], [10, 1, 0.75], [12, 2, 0.85], [14, 1, 0.62]],
+  down: [[2, 2, 1], [4, 1, 0.78], [6, 0, 0.72], [10, 2, 0.9], [12, 1, 0.7], [14, 0, 0.58]],
+  roll: [[0.3, 3, 0.95], [10, 2, 0.62], [14, 1, 0.45]],
+  pairs: [[2, 1, 0.8], [2, 2, 0.85], [6, 1, 0.66], [6, 2, 0.7], [10, 1, 0.82], [10, 2, 0.88], [13, 0, 0.5]],
+  lilt: [[3, 0, 0.7], [6, 2, 0.95], [9, 1, 0.72], [12, 2, 0.82], [15, 1, 0.48]],
+};
+const BALLAD_WAYS = Object.keys(BALLAD);
+
 /**
  * Bossa nova, played quietly: brushes stirring, a soft kick on the beat with a
  * pickup before it, the rim click on the bossa pattern. Covers [0, endSec).
@@ -270,16 +297,27 @@ export function bossaDrums(bpm: number, firstBeatSec: number, endSec: number, fe
       const time = b + s * step;
       if (time >= 0 && time < endSec) hits.push({ time, kind, velocity });
     };
-    for (let s = 0; s < 16; s += feel <= 0 ? 2 : 1) add('shaker', s, s % 4 === 0 ? 0.42 : s % 2 === 0 ? 0.28 : 0.16);
+    // Brushes: never two strokes alike, a little ahead or behind, and the odd one barely touched.
+    const brush = seeded(k * 104729 + 3);
+    for (let s = 0; s < 16; s += feel <= 0 ? 2 : 1) {
+      const base = s % 4 === 0 ? 0.42 : s % 2 === 0 ? 0.28 : 0.16;
+      const time = b + s * step + (brush() - 0.5) * 0.02;
+      const v = base * (brush() < 0.12 ? 0.45 : 0.75 + 0.45 * brush());
+      if (time >= 0 && time < endSec) hits.push({ time, kind: 'shaker', velocity: v });
+    }
     if (feel <= 0) for (const s of [0, 8]) add('kick', s, s === 0 ? 0.5 : 0.4);
     else for (let s = 0; s < 16; s += 4) add('kick', s, s % 8 === 0 ? 0.55 : 0.4);
     if (feel >= 1) {
       for (const s of [3, 7, 11, 15]) add('kick', s, 0.22);
-      for (const s of BOSSA) add('shell', s, 0.42);
+      for (const s of BOSSA) add('shell', s, 0.42 * (0.75 + 0.4 * brushRim(k, s)));
     }
     if (feel >= 2) for (const s of [6, 7, 14]) add('conga', s, 0.3);
   }
   return hits.sort((x, y) => x.time - y.time);
+}
+
+function brushRim(bar: number, s: number): number {
+  return seeded(bar * 31 + s)();
 }
 
 function chordAtTime(chords: Chord[], t: number): Chord | null {
@@ -306,19 +344,47 @@ export function bossa(chords: Chord[], bpm: number, firstBeatSec: number, endSec
     if (start >= from - 1e-6 && start >= 0 && start < to) out.push({ midi, start, duration, velocity, ...(bass ? { bass } : {}) });
   };
   const plucks = feel <= 0 ? [] : feel >= 2 ? [...BOSSA, 15] : BOSSA;
-  /** The ballad: which of the top three strings (0 = lowest) is picked on each 8th between the bass notes. */
-  const ARP: [step: number, string: number][] = [[2, 0], [4, 1], [6, 2], [10, 1], [12, 2], [14, 1]];
+  let lastWay = '';
   for (let k = Math.floor((from - firstBeatSec) / bar); firstBeatSec + k * bar < to; k++) {
     const b = firstBeatSec + k * bar;
+    const c0 = chordAtTime(chords, Math.max(b, from));
+    const rnd = seeded(k * 7919 + (c0?.root ?? 0) * 131 + 17);
+    // Like Cool's piano: how hard this bar is played (mostly medium, sometimes a soft brush, now and
+    // then a firmer push), and how far behind the beat the hand sits.
+    const rr = rnd();
+    const force = rr < 0.25 ? 0.72 + 0.1 * rnd() : rr > 0.86 ? 1.12 : 0.86 + 0.16 * rnd();
+    const lay = 0.006 + 0.022 * rnd();
     if (feel <= 0) {
-      for (const [s, string] of ARP) {
-        const t = b + s * step;
+      let way = BALLAD_WAYS[Math.floor(rnd() * BALLAD_WAYS.length)];
+      if (way === lastWay) way = BALLAD_WAYS[(BALLAD_WAYS.indexOf(way) + 1 + Math.floor(rnd() * 3)) % BALLAD_WAYS.length];
+      lastWay = way;
+      const skip = rnd() < 0.35 ? 1 + Math.floor(rnd() * 4) : -1; // now and then a note left out: a breath
+      BALLAD[way].forEach(([s, string, w], i) => {
+        if (i === skip) return;
+        const t = b + s * step + lay + (rnd() - 0.5) * 0.03;
+        const c = chordAtTime(chords, t);
+        if (!c) return;
+        const top = c.voicing.slice(-3);
+        const ring = Math.min(6 * step, c.start + c.duration - t + 0.15);
+        const v = 0.44 * force * w * (0.82 + 0.3 * rnd());
+        if (string >= 3) {
+          // A slow roll up the strings, the top one a touch louder.
+          const gap = 0.045 + 0.04 * rnd();
+          top.forEach((m, j) => put(m, t + j * gap, ring, v * (j === top.length - 1 ? 1.08 : 0.9)));
+        } else {
+          const j = Math.min(string, top.length - 1);
+          put(top[j], t, ring, v * (j === top.length - 1 ? 1.1 : 1));
+        }
+      });
+      // The thumb: the root on 1, and on 3 most bars (sometimes a beat late, sometimes not at all).
+      const third = rnd();
+      for (const [sb, vb] of [[0, 0.78], ...(third < 0.7 ? [[8, 0.6]] : third < 0.85 ? [[10, 0.5]] : [])] as [number, number][]) {
+        const t = b + sb * step + lay * 0.6 + rnd() * 0.012;
         const c = chordAtTime(chords, t);
         if (!c) continue;
-        const top = c.voicing.slice(-3);
-        const i = Math.min(string, top.length - 1);
-        put(top[i], t, 5 * step, i === top.length - 1 ? 0.46 : 0.38);
+        put(c.bass, t, Math.min(4 * step, c.start + c.duration - t + 0.1), vb * force * (0.9 + 0.2 * rnd()), true);
       }
+      continue;
     }
     for (const s of plucks) {
       const t = b + s * step;
@@ -328,7 +394,7 @@ export function bossa(chords: Chord[], bpm: number, firstBeatSec: number, endSec
       const top = c.voicing.slice(-3);
       top.forEach((m, i) => put(m, t + i * 0.008, 2.4 * step, (s === 0 ? 0.6 : 0.48) + (i === top.length - 1 ? 0.08 : 0)));
     }
-    for (const s of feel <= 0 ? [0, 8] : [0, 4, 8, 12]) {
+    for (const s of [0, 4, 8, 12]) {
       const t = b + s * step;
       const c = chordAtTime(chords, t);
       if (!c) continue;
@@ -342,27 +408,43 @@ export function bossa(chords: Chord[], bpm: number, firstBeatSec: number, endSec
     .map((n, i) => {
       const r = Math.sin(i * 12.9898 + n.midi * 78.233) * 43758.5453;
       const f = r - Math.floor(r);
-      return { ...n, start: Math.max(0, n.start + (f - 0.5) * 0.024), velocity: Math.max(0.1, n.velocity * (0.88 + 0.24 * f)) };
+      return { ...n, start: Math.max(0, n.start + (f - 0.5) * 0.016), velocity: Math.max(0.1, n.velocity * (0.85 + 0.3 * f)) };
     })
     .sort((x, y) => x.start - y.start);
 }
 
 /**
- * Dream: every chord as one long held pad that fades into the next. No rhythm at all.
+ * Dream: every chord as a held pad that lets go as the next one comes in, with a few small
+ * bell notes twinkling high above it (chord tones, off the beat, never the same twice).
  * `feel`: 0 = the chord · 1 = + the fifth over the bass · 2 = + its top note an octave up, far away.
- * Each pad lets go soon after the next one starts (a short overlap, not a wash).
  */
-export function pads(chords: Chord[], endSec: number, feel = 1): CompNote[] {
+export function pads(chords: Chord[], endSec: number, feel = 1, bpm = 70): CompNote[] {
   const out: CompNote[] = [];
-  for (const c of chords) {
-    if (c.start >= endSec) continue;
-    const duration = Math.min(endSec, c.start + c.duration) - c.start + 0.3; // overlaps the next one
+  const beat = 60 / bpm;
+  chords.forEach((c, ci) => {
+    if (c.start >= endSec) return;
+    const end = Math.min(endSec, c.start + c.duration);
+    // Twinkles: one to three chord tones high up, on the off-beats, a little early or late.
+    const rnd = seeded(ci * 6007 + c.root * 37 + 5);
+    const high = [...c.voicing.slice(-3)].map((m) => {
+      let x = m;
+      while (x < 79) x += 12;
+      while (x > 91) x -= 12;
+      return x;
+    });
+    const spots = [1.5, 2.5, 3, 3.5, 4.5, 5.5, 6.5, 7].filter((b) => c.start + b * beat < end - 0.25);
+    const count = Math.min(spots.length, 1 + Math.floor(rnd() * 3));
+    for (let k = 0; k < count; k++) {
+      const at = spots.splice(Math.floor(rnd() * spots.length), 1)[0];
+      out.push({ midi: high[Math.floor(rnd() * high.length)], start: c.start + at * beat + (rnd() - 0.5) * 0.04, duration: 0.6, velocity: 0.28 + 0.22 * rnd(), bell: true });
+    }
+    const duration = end - c.start + 0.12; // just overlaps the next one
     out.push({ midi: c.bass, start: c.start, duration, velocity: 0.6, bass: true });
     c.voicing.forEach((m) => out.push({ midi: m, start: c.start, duration, velocity: 0.5 }));
     if (feel >= 1) out.push({ midi: c.bass + 7, start: c.start, duration, velocity: 0.35, bass: true });
     if (feel >= 2) out.push({ midi: c.voicing[c.voicing.length - 1] + 12, start: c.start, duration, velocity: 0.22 });
-  }
-  return out;
+  });
+  return out.sort((x, y) => x.start - y.start);
 }
 
 /** How much dust a take has: its own setting, else its vibe's, else a little (it is a lo-fi app). */
@@ -419,8 +501,32 @@ export function bassLine(genre: Genre, chords: Chord[], bpm: number, firstBeatSe
     }
   }
   hits.sort((x, y) => x.t - y.t);
-  return hits.map((h, i) => {
+  // A bass player, not a sequencer: each bar played a little harder or softer, every note sitting a hair
+  // behind the beat, some notes held and some cut short, now and then a muted ghost note or a root
+  // popped up an octave. Seeded, so a take always plays the same.
+  const out: CompNote[] = [];
+  hits.forEach((h, i) => {
+    const k = Math.floor((h.t - firstBeatSec) / bar + 1e-6);
+    const barRnd = seeded(k * 92821 + 7);
+    const force = 0.84 + 0.24 * barRnd();
+    const rnd = seeded(i * 7741 + h.midi * 13 + k);
     const next = i + 1 < hits.length ? hits[i + 1].t : to;
-    return { midi: h.midi, start: h.t, duration: Math.max(0.12, Math.min(1.6 * beat, next - h.t - 0.04)), velocity: h.v, bass: true };
+    const room = next - h.t - 0.04;
+    const short = rnd() < 0.35 && room > 0.5 * beat;
+    const onOne = Math.abs(((h.t - firstBeatSec) / bar) % 1) < 1e-6 || chords.some((c) => Math.abs(c.start - h.t) < 1e-6);
+    const midi = !onOne && feel >= 1 && h.midi + 12 <= 57 && rnd() < 0.18 && h.v > 0.6 ? h.midi + 12 : h.midi;
+    out.push({
+      midi,
+      start: h.t + 0.006 + 0.02 * rnd(),
+      duration: Math.max(0.12, Math.min(1.6 * beat, short ? 0.45 * room : room)),
+      velocity: Math.min(1, h.v * force * (0.88 + 0.24 * rnd())),
+      bass: true,
+    });
+    // A ghost: a muted, barely-there note of the same root just before the next beat, when there is room.
+    const ghostAt = h.t + 1.75 * beat;
+    if (feel >= 1 && rnd() < 0.3 && ghostAt < next - 0.2 * beat && ghostAt < to) {
+      out.push({ midi: h.midi, start: ghostAt + 0.01 * rnd(), duration: 0.09, velocity: 0.24 * force, bass: true });
+    }
   });
+  return out.sort((x, y) => x.start - y.start);
 }

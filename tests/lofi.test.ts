@@ -143,6 +143,25 @@ describe('lo-fi: drums', () => {
     expect(lofiDrums(80, 0, 12)).toEqual(lofiDrums(80, 0, 12, 1));
   });
 
+  it('thins and softens the hats on fast beats, and varies them bar to bar', () => {
+    const perMinute = (bpm: number): number => (lofiDrums(bpm, 0, 960 / bpm).filter((h) => h.kind === 'hat').length / (960 / bpm)) * 60;
+    const loudness = (bpm: number): number => {
+      const v = lofiDrums(bpm, 0, 960 / bpm).filter((h) => h.kind === 'hat').map((h) => h.velocity);
+      return v.reduce((a, b) => a + b, 0) / v.length;
+    };
+    // A fast beat ticks no more often than a slow one, and more quietly.
+    expect(perMinute(100)).toBeLessThanOrEqual(perMinute(72) + 1);
+    expect(loudness(100)).toBeLessThan(loudness(72) * 0.7);
+    // No two bars of hats are the same.
+    const bars = [0, 1, 2, 3].map((k) =>
+      lofiDrums(70, 0, 960 / 70)
+        .filter((h) => h.kind === 'hat' && h.time >= (k * 240) / 70 && h.time < ((k + 1) * 240) / 70)
+        .map((h) => h.velocity.toFixed(3))
+        .join(),
+    );
+    expect(new Set(bars).size).toBe(4);
+  });
+
   it('lays a swung beat on the grid for the whole length', () => {
     const hits = lofiDrums(120, 0.5, 8.5);
     const kicks = hits.filter((h) => h.kind === 'kick' && h.velocity === 1).map((h) => h.time);

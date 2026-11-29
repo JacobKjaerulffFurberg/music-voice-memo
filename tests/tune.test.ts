@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { shiftPitch, tuneRatio, tuneVoice } from '../src/music/tune';
+import { hardTune, shiftPitch, tuneRatio, tuneVoice } from '../src/music/tune';
 
 const SR = 22050;
 
@@ -80,5 +80,41 @@ describe('tune', () => {
     // Notes already in tune: the very same audio back.
     const same = tuneVoice(x, SR, [{ start: 0.2, duration: 1, midi: 57, hz: 220 }]);
     expect(Array.from(same.subarray(0, 2000))).toEqual(Array.from(x.subarray(0, 2000)));
+  });
+
+  it('hard tune flattens a wobbly note onto its pitch, frame by frame, same length', () => {
+    // A note that drifts from 40 cents flat to 40 cents sharp over 1.2 s.
+    const sec = 1.2;
+    const n = Math.round(sec * SR);
+    const x = new Float32Array(Math.round(1.6 * SR));
+    const centsAt = (t: number): number => -40 + (80 * t) / sec;
+    let ph = 0;
+    for (let i = 0; i < n; i++) {
+      const hz = 220 * Math.pow(2, centsAt(i / SR) / 1200);
+      ph += (2 * Math.PI * hz) / SR;
+      x[i + Math.round(0.2 * SR)] = 0.5 * Math.sin(ph) + 0.25 * Math.sin(2 * ph);
+    }
+    const hop = 0.01;
+    const frames = { f0Hz: [] as number[], confidence: [] as number[], hopSec: hop };
+    for (let t = 0; t < 1.6; t += hop) {
+      const inside = t >= 0.2 && t < 0.2 + sec;
+      frames.f0Hz.push(inside ? 220 * Math.pow(2, centsAt(t - 0.2) / 1200) : 0);
+      frames.confidence.push(inside ? 0.9 : 0);
+    }
+    const notes = [{ start: 0.2, duration: sec, midi: 57, hz: 220 }];
+    const y = hardTune(x, SR, notes, frames);
+    expect(y.length).toBe(x.length);
+    // Both ends were 30+ cents out; now both sit on A3.
+    expect(cents(pitchOf(x, 0.25, 0.45), 220)).toBeLessThan(-25);
+    // Same loudness: no holes or bumps from the grains.
+    const rms = (z: Float32Array, a: number, b: number): number => Math.sqrt(z.subarray(Math.round(a * SR), Math.round(b * SR)).reduce((s, v) => s + v * v, 0) / ((b - a) * SR));
+    expect(rms(y, 0.3, 1.3) / rms(x, 0.3, 1.3)).toBeGreaterThan(0.85);
+    expect(rms(y, 0.3, 1.3) / rms(x, 0.3, 1.3)).toBeLessThan(1.15);
+    expect(Math.abs(cents(pitchOf(y, 0.25, 0.45), 220))).toBeLessThan(10);
+    expect(cents(pitchOf(x, 1.15, 1.35), 220)).toBeGreaterThan(25);
+    expect(Math.abs(cents(pitchOf(y, 1.15, 1.35), 220))).toBeLessThan(10);
+    // The note-centre tune can't do that: its median is already on pitch, so it leaves the drift.
+    const soft = tuneVoice(x, SR, notes);
+    expect(cents(pitchOf(soft, 0.25, 0.45), 220)).toBeLessThan(-25);
   });
 });

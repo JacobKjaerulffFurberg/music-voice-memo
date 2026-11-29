@@ -251,8 +251,23 @@ export function lofiDownbeat(notes: { start: number; duration: number }[], takeB
  * the snare a hair late, quiet uneven hats. Covers [0, endSec).
  * `feel`: 0 = super chill (half-time, almost nothing), 1 = the normal beat, 2 = busier (ghosts, fills).
  */
+/** A steady little wobble per hit (−1..1), the same on every play: hats that breathe instead of ticking. */
+function wobble(bar: number, step: number): number {
+  const x = Math.sin(bar * 12.9898 + step * 78.233) * 43758.5453;
+  return (x - Math.floor(x)) * 2 - 1;
+}
+
+/**
+ * Which off-beat 8th hats play when the beat is fast, by bar in a 4-bar cycle.
+ * Slow beats play all four; fast ones leave gaps so the hats stop ticking like a clock.
+ */
+const FAST_OFFBEATS = [[6, 14], [2, 10, 14], [6], [10, 14]];
+
 export function lofiDrums(bpm: number, firstBeatSec: number, endSec: number, feel = 1, swing = 0.6): DrumHit[] {
   const beat = 60 / bpm;
+  // How fast the beat is, 0 (≤ 76 BPM, the half-time-ish groove that already sits well) to 1 (≥ 96).
+  // Faster = fewer, softer, darker hats (the player darkens quiet hats).
+  const fast = Math.max(0, Math.min(1, (bpm - 76) / 20));
   const bar = 4 * beat;
   const step = beat / 4;
   const hits: DrumHit[] = [];
@@ -277,13 +292,18 @@ export function lofiDrums(bpm: number, firstBeatSec: number, endSec: number, fee
     if (odd) add('kick', 11, 0.45);
     add('snare', 4, 0.85, 0.02);
     add('snare', 12, 0.9, 0.026);
-    for (let s = 0; s < 16; s += 2) add('hat', s, s % 4 === 0 ? 0.55 : 0.8);
-    add('hat', odd ? 15 : 7, 0.35);
+    // Hats: quarter notes always; the off-beats in between thin out as the tempo rises.
+    // Each hit is a little louder or softer than the last, so no two bars tick the same.
+    const cycle = ((k % 4) + 4) % 4;
+    const hat = (st: number, v: number): void => add('hat', st, v * (1 - 0.4 * fast) * (1 + 0.16 * wobble(k, st)));
+    for (let st = 0; st < 16; st += 4) hat(st, 0.55);
+    for (const st of fast > 0.5 ? FAST_OFFBEATS[cycle] : [2, 6, 10, 14]) hat(st, 0.72);
+    if (fast < 0.5 || cycle === 1) hat(odd ? 15 : 7, 0.35);
     if (feel >= 2) {
       // More going on: ghost snares, 16th hats in between, an open hat, and a little fill every fourth bar.
       add('snare', 7, 0.22);
       add('snare', odd ? 9 : 15, 0.2);
-      for (const g of odd ? [3, 9, 13] : [1, 5, 11]) add('hat', g, 0.3);
+      for (const g of odd ? [3, 9, 13] : [1, 5, 11]) if (fast < 0.5 || g === 9 || g === 5) hat(g, 0.3);
       add('openhat', odd ? 6 : 14, 0.5);
       add('kick', odd ? 3 : 6, 0.4);
       if (((k % 4) + 4) % 4 === 3) {

@@ -16,23 +16,19 @@ import { micPermissionGranted, Recorder } from '../audio/recorder';
 import { effectiveAnalysis, effectiveSettings, newId, type Layer, type Settings, type StoredRecording } from '../model';
 import { chordChoices, flavours, prefersSharps, SPICE_LEVELS, type Chord, type ChordChoice } from '../music/arrange';
 import { bassLine, bossa, DEFAULT_VIBE, dustOf, GENRES, genreOf, grooveDrums, grooveTempo, montuno, pads, VIBES, vibeOf, wearVibe } from '../music/groove';
-import { foldOntoLoop, roughLevel } from '../music/layers';
-import { cancelBleed, findDelay } from '../audio/bleed';
 import { alignToGrid, lofiDownbeat } from '../music/lofi';
 import { takeChords } from '../music/progression';
 import { keyChoices } from '../music/wand';
 import type { Mode } from '../analysis/types';
 import { velocityOf } from '../analysis/velocity';
-import { beatPulse } from '../haptics';
+import { beatPulse, buzzLevel, setBuzzLevel } from '../haptics';
 import { appendDraft, clearDraft, deleteRecording, listRecordings, loadRecording, saveRecording as storeRecording, takeDraft } from '../storage/db';
 import { Player, type PlayOptions } from './player';
-import { tuneVoice } from '../music/tune';
+import { hardTune, tuneVoice } from '../music/tune';
 import { encodeMp3, fileName, handOver, isNativeApp } from '../export/mp3';
 import { buildLabel, checkForUpdate, installApk, installWebUpdate, markAppReady, type UpdateState } from '../app-update';
 import { buyUnlock, FREE_IDEAS, initUnlock, restoreUnlock, unlocked, unlockPrice } from '../unlock';
 
-/** Colours of the sung layers' lines and chips, in order. */
-const LAYER_COLOURS = ['--accent', '--keys', '--note'];
 
 /** The loading tune: how high each of its notes sits (px above the line). */
 const LOAD_TUNE = [0, 8, 16, 8, 20, 12, 4, 14, 24, 10];
@@ -55,6 +51,10 @@ const ICON = {
   mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19v3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/></svg>',
   stop: '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6.5" y="6.5" width="11" height="11" rx="2"/></svg>',
   sparkle: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4"/><path d="M20 4l.5 1.5L22 6l-1.5.5L20 8l-.5-1.5L18 6l1.5-.5z" fill="currentColor"/></svg>',
+  // Auto-tune: a wobbly line that lands flat on its note.
+  tune: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12c1.5-4 3-4 4.5 0s3 4 4.5 0"/><path d="M12 12h9"/><circle cx="21" cy="12" r="0.6" fill="currentColor"/></svg>',
+  // Save / send the beat: out of the box, up.
+  share: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3"/><path d="M7.5 7.5L12 3l4.5 4.5"/><path d="M5 12v6a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3v-6"/></svg>',
   cup: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h13v4a6 6 0 0 1-6 6H10a6 6 0 0 1-6-6z"/><path d="M17 11h1.5a2.5 2.5 0 0 1 0 5H16.5"/><path d="M8 3c-.6 1 .6 2 0 3M12 3c-.6 1 .6 2 0 3"/></svg>',
 };
 
@@ -65,7 +65,7 @@ const TEMPLATE = `
     <span class="m-title" id="m-title" aria-label="Rename"></span>
     <span class="m-top-r">
       <button class="m-icon" id="m-undo" aria-label="Undo" hidden>${ICON.undo}</button>
-      <button class="m-icon" id="m-adv" aria-label="More controls" aria-pressed="false">${ICON.more}</button>
+      <button class="m-icon" id="m-adv" aria-label="Settings" aria-pressed="false">${ICON.more}</button>
     </span>
   </header>
 
@@ -81,16 +81,9 @@ const TEMPLATE = `
   </section>
 
   <section class="m-result" id="m-result" hidden>
-    <div class="m-facts m-more">
-      <button class="m-fact" id="m-key-fact" aria-label="Change the key"><b id="m-key">—</b><span id="m-mode">key</span></button>
-      <button class="m-fact" id="m-bpm-fact" aria-label="Halve or double the tempo"><b id="m-bpm">—</b><span>bpm</span></button>
-      <button class="m-fact m-enh" id="m-enhance" aria-label="Enhance: slower, more careful analysis">✦</button>
-      <button class="m-fact m-exp" id="m-export" aria-label="Export as MP3"><span>MP3</span></button>
-      <a class="m-fact m-daw" href="./" aria-label="Open the full editor"><span>DAW</span></a>
-    </div>
     <div class="m-melody-wrap">
       <canvas class="m-melody" id="m-melody"></canvas>
-      <div class="m-lays" id="m-lays"></div>
+      <button class="m-tune" id="m-tune" aria-label="Auto-tune">${ICON.tune}<span class="m-pips" id="m-tune-pips"></span></button>
       <button class="m-wand" id="m-wand" aria-label="Magic wand: try the song in another key it fits">${ICON.wand}</button>
       <button class="m-vfx" id="m-vfx" aria-label="Voice effects">${ICON.sparkle}<span class="m-pips" id="m-vfx-pips"></span></button>
       <button class="m-chill" id="m-chill" aria-label="Chill the chords">${ICON.cup}<span class="m-pips" id="m-chill-pips"></span></button>
@@ -98,34 +91,10 @@ const TEMPLATE = `
     </div>
     <div class="m-chords m-more" id="m-chords"></div>
     <div class="m-track" id="m-vibes">${VIBES.map((v) => `<button class="m-vibe" data-vibe="${v.id}" aria-pressed="false"><i></i>${v.label}</button>`).join('')}</div>
-    <div class="m-dials m-more">
-      <button class="m-dial m-part" id="m-drums" aria-label="Drums" aria-pressed="false">${ICON.drums}</button>
-      <button class="m-dial m-part" id="m-chordsbtn" aria-label="Chords" aria-pressed="true">${ICON.keys}</button>
-      <button class="m-dial" id="m-spice" aria-label="Spice up the chords"><span class="m-peppers" id="m-peppers"></span></button>
-    </div>
-    <div class="m-track m-more">
-      <button class="m-feel" id="m-drumfeel" aria-label="How much the drums do">${ICON.drums}<span class="m-pips" id="m-drumfeel-pips"></span></button>
-      <button class="m-feel" id="m-keysfeel" aria-label="How much the piano does">${ICON.keys}<span class="m-pips" id="m-keysfeel-pips"></span></button>
-      <button class="m-feel" id="m-genre" aria-label="Genre">Lo-fi</button>
-    </div>
-    <div class="m-track m-more">
-      <button class="m-toggle" id="t-voice" aria-pressed="true">Voice</button>
-      <button class="m-toggle" id="t-tune" aria-pressed="false" aria-label="Tune the voice onto its notes">Tune</button>
-      <button class="m-toggle" id="t-melody" aria-pressed="false">Melody</button>
-      <button class="m-toggle" id="t-rain" aria-pressed="false">Rain</button>
-      <button class="m-toggle" id="t-loop" aria-pressed="true">Loop</button>
-    </div>
-    <div class="m-track m-more m-upd">
-      <span class="m-ver" id="m-ver"></span>
-      <a class="m-ver" href="https://jacobkjaerulfffurberg.github.io/music-voice-memo/privacy.html" target="_blank" rel="noopener">Privacy</a>
-      <button class="m-toggle" id="m-update" hidden>Check for update</button>
-    </div>
-    <label class="m-track m-more m-dust"><span>Dust</span><input type="range" id="m-dust" min="0" max="100" step="1" aria-label="Dust"></label>
-    <div class="m-track m-more" id="m-layers" hidden></div>
     <div class="m-controls">
       <button class="m-side rec" id="m-new" aria-label="Record a new idea"><span></span></button>
       <button class="m-play" id="m-play" aria-label="Play">${ICON.play}</button>
-      <button class="m-side m-layer" id="m-layer" aria-label="Sing over it">${ICON.mic}<span class="m-layer-n" id="m-layer-n"></span></button>
+      <button class="m-side m-share" id="m-export" aria-label="Save as MP3">${ICON.share}</button>
     </div>
   </section>
 
@@ -147,6 +116,47 @@ const TEMPLATE = `
   </div>
   <div class="m-sheet" id="m-keys" hidden>
     <div class="m-sheet-panel"><div class="m-sheet-grip"></div><div id="m-keys-body"></div></div>
+  </div>
+  <div class="m-sheet" id="m-settings" hidden>
+    <div class="m-sheet-panel m-set">
+      <div class="m-sheet-grip"></div>
+      <p class="m-sub">Song</p>
+      <div class="m-facts">
+        <button class="m-fact" id="m-key-fact" aria-label="Change the key"><b id="m-key">—</b><span id="m-mode">key</span></button>
+        <button class="m-fact" id="m-bpm-fact" aria-label="Halve or double the tempo"><b id="m-bpm">—</b><span>bpm</span></button>
+        <button class="m-fact m-enh" id="m-enhance" aria-label="Enhance: slower, more careful analysis">✦</button>
+        <a class="m-fact m-daw" href="./" aria-label="Open the full editor"><span>DAW</span></a>
+      </div>
+      <div class="m-track">
+        <button class="m-toggle" id="t-chips" aria-pressed="false">Chords</button>
+        <button class="m-toggle" id="t-melody" aria-pressed="false">Melody</button>
+        <button class="m-toggle" id="t-loop" aria-pressed="true">Loop</button>
+      </div>
+      <p class="m-sub">Band</p>
+      <div class="m-dials">
+        <button class="m-dial m-part" id="m-drums" aria-label="Drums" aria-pressed="false">${ICON.drums}</button>
+        <button class="m-dial m-part" id="m-chordsbtn" aria-label="Chords" aria-pressed="true">${ICON.keys}</button>
+        <button class="m-dial" id="m-spice" aria-label="Spice up the chords"><span class="m-peppers" id="m-peppers"></span></button>
+      </div>
+      <div class="m-track">
+        <button class="m-feel" id="m-drumfeel" aria-label="How much the drums do">${ICON.drums}<span class="m-pips" id="m-drumfeel-pips"></span></button>
+        <button class="m-feel" id="m-keysfeel" aria-label="How much the piano does">${ICON.keys}<span class="m-pips" id="m-keysfeel-pips"></span></button>
+        <button class="m-feel" id="m-genre" aria-label="Genre">Lo-fi</button>
+      </div>
+      <p class="m-sub">Sound</p>
+      <div class="m-track">
+        <button class="m-toggle" id="t-voice" aria-pressed="true">Voice</button>
+        <button class="m-toggle" id="t-rain" aria-pressed="false">Rain</button>
+      </div>
+      <label class="m-track m-dust"><span>Dust</span><input type="range" id="m-dust" min="0" max="100" step="1" aria-label="Dust"></label>
+      <p class="m-sub">Phone</p>
+      <label class="m-track m-dust"><span>Beat buzz</span><input type="range" id="m-buzz" min="0" max="100" step="1" aria-label="How strongly the phone buzzes on the beat while you record"></label>
+      <div class="m-track m-upd">
+        <span class="m-ver" id="m-ver"></span>
+        <a class="m-ver" href="https://jacobkjaerulfffurberg.github.io/music-voice-memo/privacy.html" target="_blank" rel="noopener">Privacy</a>
+        <button class="m-toggle" id="m-update" hidden>Check for update</button>
+      </div>
+    </div>
   </div>
   <div class="m-sheet" id="m-pay" hidden>
     <div class="m-sheet-panel"><div class="m-sheet-grip"></div><div id="m-pay-body"></div></div>
@@ -230,10 +240,6 @@ export function mountMobile(root: HTMLElement): void {
   let cue = 0;
   let recStart = 0;
   let starting = false;
-  /** Singing over the loop right now: the looped span, where playback was when the mic started, and the round-trip delay. */
-  let layering: { lp: [number, number]; p0: number; lat: number } | null = null;
-  /** The live pitch line while singing over: where on the take, which pitch, when. */
-  const jam: { t: number; m: number; at: number }[] = [];
   /** The note whose name is shown for a moment (tapped or being dragged). */
   let tapInfo: { i: number; midi: number; until: number } | null = null;
 
@@ -360,12 +366,18 @@ export function mountMobile(root: HTMLElement): void {
     current.rain = !rainOn();
     refresh();
   });
-  // Tune: the voice nudged onto its notes, per take.
-  const tuneBtn = $<HTMLButtonElement>('t-tune');
+  // Auto-tune (the melody's top-left corner), per take. Tap = the next level, round again:
+  // off · gentle (notes half way onto pitch) · on pitch (each note centred, vibrato and slides as sung)
+  // · hard (every moment pulled onto pitch: the clean auto-tune sound).
+  const TUNE = ['tune off', 'tune: gentle', 'tune: on pitch', 'tune: hard'];
+  const TUNE_LABEL = ['Auto-tune: off', 'Auto-tune: gentle', 'Auto-tune: on pitch', 'Auto-tune: hard'];
+  const tuneOf = (r: { tune?: boolean | number } | null): number => (r?.tune === true ? 2 : Math.max(0, Math.min(3, Number(r?.tune) || 0)));
+  const tuneBtn = $<HTMLButtonElement>('m-tune');
   tuneBtn.addEventListener('click', () => {
     if (!current) return;
-    current.tune = !current.tune;
+    current.tune = (tuneOf(current) + 1) % TUNE.length;
     refresh();
+    flashHint(TUNE[current.tune]);
   });
 
   // Updates (in More, and a sticker on launch when there is one): the app fetches the newest
@@ -444,12 +456,15 @@ export function mountMobile(root: HTMLElement): void {
     });
   }
 
-  // "More": key, tempo, the chord chips and the part toggles stay hidden until asked for.
+  // Settings: one sheet, in four groups (song, band, sound, phone). The main screen stays simple;
+  // "Chords" in there puts the chord chips back under the melody.
   const page = $<HTMLElement>('m');
   const advBtn = $<HTMLButtonElement>('m-adv');
+  const settingsSheet = $<HTMLDivElement>('m-settings');
+  const chipsBtn = $<HTMLButtonElement>('t-chips');
   function setMore(show: boolean): void {
     page.classList.toggle('adv', show);
-    advBtn.setAttribute('aria-pressed', String(show));
+    chipsBtn.setAttribute('aria-pressed', String(show));
     try {
       localStorage.setItem('hum-more', show ? '1' : '');
     } catch {
@@ -457,12 +472,36 @@ export function mountMobile(root: HTMLElement): void {
     }
     requestAnimationFrame(() => draw());
   }
-  advBtn.addEventListener('click', () => setMore(!page.classList.contains('adv')));
+  chipsBtn.addEventListener('click', () => setMore(!page.classList.contains('adv')));
+  advBtn.addEventListener('click', () => {
+    settingsSheet.hidden = false;
+    advBtn.setAttribute('aria-pressed', 'true');
+  });
+  settingsSheet.addEventListener('click', (e) => {
+    if (e.target !== settingsSheet) return;
+    closeSheet(settingsSheet);
+    advBtn.setAttribute('aria-pressed', 'false');
+  });
   try {
     if (localStorage.getItem('hum-more')) setMore(true);
   } catch {
     // No storage: start simple.
   }
+
+  // Beat buzz: how strongly the phone buzzes on each beat while you record after a tap. Moving the
+  // slider buzzes once at the new strength, so you feel what you picked.
+  const buzzEl = $<HTMLInputElement>('m-buzz');
+  buzzEl.value = String(Math.round(buzzLevel() * 100));
+  let buzzAt = 0;
+  buzzEl.addEventListener('input', () => {
+    setBuzzLevel(Number(buzzEl.value) / 100);
+    const now = performance.now();
+    if (now - buzzAt > 160) {
+      buzzAt = now;
+      beatPulse(true);
+    }
+  });
+  buzzEl.addEventListener('change', () => beatPulse(true));
 
   // ---------- live pitch while recording ----------
   const roll = $<HTMLCanvasElement>('m-roll');
@@ -591,8 +630,7 @@ export function mountMobile(root: HTMLElement): void {
     onLevel: (peak) => recBtn.style.setProperty('--lvl', String(1 + Math.min(0.45, peak * 1.6))),
     // A call or another app took the mic: keep what was sung so far.
     onCutOff: () => {
-      if (layering) void finishLayer(false);
-      else if (view === 'recording') {
+      if (view === 'recording') {
         cutOff = true;
         void toggleRecord();
       }
@@ -651,13 +689,6 @@ export function mountMobile(root: HTMLElement): void {
 
   const liveState = newLiveState();
   setInterval(() => {
-    if (layering && view === 'result') {
-      const spec = recorder.readSpectrum();
-      if (!spec) return;
-      const g = liveGuess(spec.mags, spec.sampleRate, spec.fftSize, spec.rms, liveState);
-      if (g.kind === 'note' && g.notes.length) jam.push({ t: player.position - layering.lat, m: g.notes[0] + (g.cents ?? 0) / 100, at: performance.now() });
-      return;
-    }
     if (view === 'recording') {
       timer.textContent = fmt((performance.now() - recStart) / 1000);
       const spec = recorder.readSpectrum();
@@ -671,7 +702,6 @@ export function mountMobile(root: HTMLElement): void {
 
   async function toggleRecord(): Promise<void> {
     if (starting || view === 'analyzing') return;
-    if (layering) await finishLayer(false);
     if (!recorder.isRecording) {
       if (!unlocked() && (await listRecordings().catch(() => [])).length >= FREE_IDEAS) {
         return void paywall(`Free keeps ${FREE_IDEAS} ideas. Delete one, or unlock.`);
@@ -902,8 +932,7 @@ export function mountMobile(root: HTMLElement): void {
     }
     void toggleRecord().then(() => requestAnimationFrame(keepPulse));
   });
-  $<HTMLButtonElement>('m-new').addEventListener('click', async () => {
-    if (layering) await finishLayer(false);
+  $<HTMLButtonElement>('m-new').addEventListener('click', () => {
     stopPlayback();
     setView('idle');
   });
@@ -1133,15 +1162,12 @@ export function mountMobile(root: HTMLElement): void {
     drumsBtn.setAttribute('aria-pressed', String(drumsOn()));
     keysBtn.setAttribute('aria-pressed', String(keysOn()));
     rainBtn.setAttribute('aria-pressed', String(rainOn()));
-    tuneBtn.setAttribute('aria-pressed', String(!!current?.tune));
+    const tune = tuneOf(current);
+    tuneBtn.setAttribute('aria-label', TUNE_LABEL[tune]);
+    tuneBtn.classList.toggle('lit', tune > 0);
+    $<HTMLElement>('m-tune-pips').innerHTML = [1, 2, 3].map((k) => `<i class="${k <= tune ? 'hot' : ''}"></i>`).join('');
     paint(vibeOf(current)?.id);
     dustEl.value = String(Math.round(dustOf(current) * 100));
-    const layers = current?.layers ?? [];
-    $<HTMLElement>('m-layer-n').innerHTML = layers.slice(0, 5).map((l) => `<i class="${l.muted ? '' : 'hot'}"></i>`).join('');
-    // Each layer is a small chip on the melody in the colour of its line: tap it and the layer is gone (undo brings it back).
-    laysEl.innerHTML = layers.map((l, i) => `<button class="m-lay${l.muted ? ' off' : ''}" data-i="${i}" style="--c:var(${LAYER_COLOURS[i % LAYER_COLOURS.length]})" aria-label="Remove layer ${i + 1}">✕</button>`).join('');
-    layersEl.hidden = layers.length === 0;
-    layersEl.innerHTML = layers.map((l, i) => `<button class="m-toggle" data-layer="${i}" aria-pressed="${!l.muted}" aria-label="Layer ${i + 1}">${i + 1}</button>`).join('');
     const genre = GENRES.find((g) => g.id === genreOf(current)) ?? GENRES[0];
     $<HTMLElement>('m-genre').textContent = genre.label;
     $<HTMLElement>('m-genre').setAttribute('aria-label', `Genre: ${genre.label}`);
@@ -1466,7 +1492,7 @@ export function mountMobile(root: HTMLElement): void {
   function paintLocks(): void {
     const free = unlocked();
     vibesEl.querySelectorAll<HTMLElement>('.m-vibe').forEach((b) => b.classList.toggle('m-locked', !free && b.dataset.vibe !== 'cool'));
-    for (const id of ['m-wand', 'm-layer', 'm-export']) $<HTMLElement>(id).classList.toggle('m-locked', !free);
+    for (const id of ['m-wand', 'm-export']) $<HTMLElement>(id).classList.toggle('m-locked', !free);
   }
   /** Open the unlock sheet; `why` is the one line on top. Returns false (so a gate can `return`). */
   function paywall(why: string): false {
@@ -1845,58 +1871,6 @@ export function mountMobile(root: HTMLElement): void {
     if (kind) c.stroke();
     c.globalAlpha = 1;
 
-    // What was sung over it: one line per layer, in the colour of its chip.
-    (current?.layers ?? []).forEach((l, li) => {
-      if (!l.trail?.length) return;
-      c.strokeStyle = [col.accent, col.keys, col.note][li % 3];
-      c.lineWidth = 2.5;
-      c.lineJoin = 'round';
-      c.lineCap = 'round';
-      c.globalAlpha = l.muted ? 0.2 : 0.85;
-      c.beginPath();
-      let prev: { t: number; m: number } | null = null;
-      for (const p of l.trail) {
-        if (p.m < g.lo - 1 || p.m > g.hi + 1) {
-          prev = null;
-          continue;
-        }
-        if (prev && p.t - prev.t < 0.3 && Math.abs(p.m - prev.m) < 2.5) c.lineTo(g.x(p.t), g.y(p.m));
-        else {
-          c.moveTo(g.x(p.t) - 0.1, g.y(p.m));
-          c.lineTo(g.x(p.t), g.y(p.m));
-        }
-        prev = p;
-      }
-      c.stroke();
-      c.globalAlpha = 1;
-    });
-
-    // Singing over it: your pitch right now, as a line that fades behind you.
-    if (layering && jam.length) {
-      const nowMs = performance.now();
-      const keep = (layering.lp[1] - layering.lp[0]) * 1000;
-      while (jam.length && nowMs - jam[0].at > keep) jam.shift();
-      c.strokeStyle = col.accent;
-      c.lineWidth = 3;
-      c.lineJoin = 'round';
-      c.lineCap = 'round';
-      let prev: { t: number; m: number; at: number } | null = null;
-      for (const p of jam) {
-        if (p.m < g.lo - 1 || p.m > g.hi + 1) {
-          prev = null;
-          continue;
-        }
-        c.globalAlpha = Math.max(0.15, 1 - (nowMs - p.at) / keep);
-        c.beginPath();
-        if (prev && p.t > prev.t && p.t - prev.t < 0.3 && Math.abs(p.m - prev.m) < 2.5) c.moveTo(g.x(prev.t), g.y(prev.m));
-        else c.moveTo(g.x(p.t) - 0.1, g.y(p.m));
-        c.lineTo(g.x(p.t), g.y(p.m));
-        c.stroke();
-        prev = p;
-      }
-      c.globalAlpha = 1;
-    }
-
     // Loop on: what lies outside the looped bars is dimmed.
     const lp = on(toggles.loop) ? loopSpan() : null;
     if (lp) {
@@ -2118,12 +2092,20 @@ export function mountMobile(root: HTMLElement): void {
     }
   }
 
-  /** The voice as it is heard: the take, or with Tune on the take with every note nudged onto its pitch. */
+  /** The voice as it is heard: the take, or auto-tuned at its level (worked out once, then kept). */
   let tuned: { key: string; from: Float32Array; samples: Float32Array } | null = null;
   function voiceOf(rec: StoredRecording, s: Settings): Float32Array {
-    if (!current?.tune || shown.length === 0) return rec.samples;
-    const key = `${s.tuningCents}|${shown.map((n) => `${n.start.toFixed(3)},${n.duration.toFixed(3)},${n.midi},${n.hz.toFixed(2)}`).join(';')}`;
-    if (tuned?.from !== rec.samples || tuned.key !== key) tuned = { key, from: rec.samples, samples: tuneVoice(rec.samples, rec.sampleRate, shown, s.tuningCents) };
+    const level = tuneOf(current);
+    if (!level || shown.length === 0) return rec.samples;
+    const key = `${level}|${s.tuningCents}|${shown.map((n) => `${n.start.toFixed(3)},${n.duration.toFixed(3)},${n.midi},${n.hz.toFixed(2)}`).join(';')}`;
+    if (tuned?.from !== rec.samples || tuned.key !== key) {
+      const track = rec.analysis?.pitch;
+      const samples =
+        level === 3 && track
+          ? hardTune(rec.samples, rec.sampleRate, shown, track, s.tuningCents, 0.95)
+          : tuneVoice(rec.samples, rec.sampleRate, shown, s.tuningCents, level === 1 ? 0.5 : 1);
+      tuned = { key, from: rec.samples, samples };
+    }
     return tuned.samples;
   }
 
@@ -2165,12 +2147,12 @@ export function mountMobile(root: HTMLElement): void {
           : genre === 'bossa'
             ? bossa(backing, gBpm, gFirst, end, feelOf(current.keysFeel))
             : genre === 'dream'
-              ? pads(backing, end, feelOf(current.keysFeel))
+              ? pads(backing, end, feelOf(current.keysFeel), gBpm)
               : [],
       compSound: genre === 'dream' ? 'pad' : 'keys',
       // A warm bass under the chords (it comes and goes with them).
       bass: keysOn() ? bassLine(genre, backing, gBpm, gFirst, end, feelOf(current.drumFeel)) : [],
-      layers: (current.layers ?? []).filter((l) => !l.muted),
+      layers: [],
       keysTone: vibeOf(current)?.tone,
       dust: dustOf(current),
       voiceRoom: vibeOf(current)?.room,
@@ -2186,7 +2168,7 @@ export function mountMobile(root: HTMLElement): void {
   }
 
   async function startPlayback(from: number): Promise<void> {
-    const p = playOptions(from, on(toggles.loop) || layering ? loopSpan() : null);
+    const p = playOptions(from, on(toggles.loop) ? loopSpan() : null);
     if (!p) return;
     await player.play(p.samples, p.sampleRate, p.o);
     playBtn.innerHTML = ICON.stop;
@@ -2272,7 +2254,6 @@ export function mountMobile(root: HTMLElement): void {
   $<HTMLButtonElement>('m-busy-done').addEventListener('click', () => (busy.hidden = true));
 
   function stopPlayback(): void {
-    if (layering) void finishLayer(false);
     player.stop();
     player.seek(cue);
     playBtn.innerHTML = ICON.play;
@@ -2322,153 +2303,6 @@ export function mountMobile(root: HTMLElement): void {
     }
     draw();
   }
-// ---------- singing over it ----------
-  // The band loops; tap the mic and sing. A line shows your pitch as you go. Tap again
-  // and what you sang stays on the loop as a layer (every pass you sang is laid on top
-  // of the last). Undo, in More, takes it off again.
-  const layerBtn = $<HTMLButtonElement>('m-layer');
-  const layersEl = $<HTMLDivElement>('m-layers');
-  /** The phone's speaker → mic delay, as last measured from a layer (null: not yet). */
-  function roundTrip(): number | null {
-    try {
-      const v = Number(localStorage.getItem('hum-roundtrip'));
-      return v > 0 && v < 1 ? v : null;
-    } catch {
-      return null;
-    }
-  }
-  /**
-   * What the speakers played while the layer was sung, lined up with the recording as if there
-   * were no delay: recording sample i ↔ take time p0 + (i − preRoll)/sr, folded onto the loop.
-   */
-  async function playedAlong(L: { lp: [number, number]; p0: number }, preRoll: number, n: number, sr: number): Promise<Float32Array | null> {
-    const p = playOptions(L.lp[0], L.lp);
-    if (!p) return null;
-    const len = L.lp[1] - L.lp[0];
-    const u0 = ((((L.p0 - preRoll / sr - L.lp[0]) % len) + len) % len);
-    const passes = Math.ceil((u0 + n / sr) / len) + 2;
-    const buf = await new Player().render(p.samples, p.sampleRate, p.o, passes);
-    const R = buf.sampleRate;
-    const a = buf.getChannelData(0);
-    const b = buf.numberOfChannels > 1 ? buf.getChannelData(1) : a;
-    // Start a pass in, so the room's tail from the pass before is there too.
-    const start = (0.05 + len + u0) * R;
-    const out = new Float32Array(n);
-    for (let i = 0; i < n; i++) {
-      const t = start + (i * R) / sr;
-      const j = Math.floor(t);
-      if (j + 1 >= a.length) break;
-      const f = t - j;
-      out[i] = 0.5 * ((a[j] + b[j]) * (1 - f) + (a[j + 1] + b[j + 1]) * f);
-    }
-    return out;
-  }
-  async function startLayer(): Promise<void> {
-    const lp = loopSpan();
-    if (!current || !lp || starting || layering) return;
-    starting = true;
-    try {
-      await recorder.warm();
-      layering = { lp, p0: lp[0], lat: 0 };
-      if (!player.playing) await startPlayback(lp[0]);
-      else if (!on(toggles.loop)) await startPlayback(player.position);
-      await recorder.start();
-      // What is sung now is heard against what left the speakers a moment ago, and reaches us a moment later.
-      layering.p0 = player.position;
-      layering.lat = roundTrip() ?? player.latency + 0.02;
-      jam.length = 0;
-      layerBtn.classList.add('on');
-      layerBtn.setAttribute('aria-label', 'Keep what I sang');
-    } catch (e) {
-      layering = null; // no microphone
-      flashHint(micTrouble(e));
-    } finally {
-      starting = false;
-    }
-  }
-  async function finishLayer(resume = true): Promise<void> {
-    const L = layering;
-    if (!L || !current) return;
-    layering = null;
-    const trail = jam.map(({ t, m }) => ({ t, m })).sort((a, b) => a.t - b.t);
-    jam.length = 0;
-    layerBtn.classList.remove('on');
-    layerBtn.setAttribute('aria-label', 'Sing over it');
-    let take;
-    try {
-      take = await recorder.stop();
-    } catch {
-      return;
-    }
-    const sr = take.sampleRate;
-    const x = take.samples;
-    const len = L.lp[1] - L.lp[0];
-    // Too short, or nobody sang (just jamming along): nothing to keep.
-    if (x.length - take.preRollSamples < sr * 0.4 || roughLevel(x, take.preRollSamples) < 0.004) {
-      draw();
-      return;
-    }
-    // Without headphones the mic heard the song too. Find it in the recording: that is the
-    // phone's real delay (remembered for next time), and the song is then taken out again.
-    let voice = x;
-    let lat = L.lat;
-    try {
-      flashHint('cleaning up');
-      const ref = await playedAlong(L, take.preRollSamples, x.length, sr);
-      if (ref) {
-        const fit = Math.min(x.length, Math.round(sr * 12));
-        const d = findDelay(x.subarray(0, fit), ref.subarray(0, fit), sr);
-        if (d.strength > 0.12) {
-          lat = d.sec;
-          try {
-            localStorage.setItem('hum-roundtrip', String(d.sec));
-          } catch {
-            // Not remembered; measured again next time.
-          }
-          voice = cancelBleed(x, ref, Math.round(d.sec * sr));
-        }
-      }
-    } catch {
-      // Keep the recording as it is.
-    }
-    // Lay it on the loop: each sample goes where the band was when it was sung, pass over pass.
-    const out = foldOntoLoop(voice, sr, L.p0 - L.lp[0] - lat - take.preRollSamples / sr, len);
-    (current.layers ??= []).push({ id: newId(), samples: out, sampleRate: sr, start: L.lp[0], trail });
-    void saveRecording(current).catch(() => undefined);
-    render();
-    if (resume && player.playing) void startPlayback(player.position);
-  }
-layerBtn.addEventListener('click', () => void (layering ? finishLayer() : !unlocked() ? paywall('Sing over is in the full version') : startLayer()));
-  const laysEl = $<HTMLDivElement>('m-lays');
-  function layersChanged(): void {
-    if (!current) return;
-    void saveRecording(current).catch(() => undefined);
-    render();
-    if (player.playing) void startPlayback(player.position);
-  }
-  laysEl.addEventListener('click', (e) => {
-    const t = e.target as HTMLElement;
-    if (!current) return;
-    const b = t.closest<HTMLButtonElement>('.m-lay');
-    const layers = current.layers;
-    if (!b || !layers) return;
-    layers.splice(Number(b.dataset.i), 1);
-    layersChanged();
-  });
-  layersEl.addEventListener('click', (e) => {
-    const t = e.target as HTMLElement;
-    const layers = current?.layers;
-    if (!current || !layers?.length) return;
-    const b = t.closest<HTMLButtonElement>('[data-layer]');
-    if (b) {
-      const l = layers[Number(b.dataset.layer)];
-      l.muted = !l.muted;
-    } else return;
-    void saveRecording(current).catch(() => undefined);
-    render();
-    if (player.playing) void startPlayback(player.position);
-  });
-
   playBtn.addEventListener('click', () => {
     if (player.playing) stopPlayback();
     else {

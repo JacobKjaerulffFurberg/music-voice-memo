@@ -76,7 +76,7 @@ export interface StoredRecording {
   /** Phone page: dust, 0–1 (see Player). Unset = the vibe's amount. */
   dust?: number;
   /** Phone page: the voice is nudged onto its notes (see music/tune.ts). Derived on playback, never stored. */
-  tune?: boolean;
+  tune?: boolean | number;
   /** Phone page: rain ambience. */
   rain?: boolean;
   /** Phone page: the part of the recording that counts (seconds into it). Outside it is silent and has no notes. */

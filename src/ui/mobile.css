@@ -913,83 +913,22 @@ button {
   transform: scale(0.94);
 }
 
-/* Sing over it: the mic. Lit while you sing; a dot underneath for every layer kept. */
-.m-layer {
-  position: relative;
+/* Save the beat: the MP3, out through the phone's share sheet. Pulses while it's being made. */
+.m-share {
   color: var(--fg);
 }
-.m-layer svg {
+.m-share svg {
   width: 26px;
   height: 26px;
 }
-.m-layer.on {
-  background: var(--accent);
-  color: var(--bg);
+.m-share.busy {
   animation: m-breathe 1.4s ease-in-out infinite;
+  color: var(--accent);
 }
 @keyframes m-breathe {
   50% {
     transform: scale(1.08);
   }
-}
-.m-layer-n {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 7px;
-  display: flex;
-  justify-content: center;
-  gap: 3px;
-}
-.m-layer-n i {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: var(--muted);
-}
-.m-layer-n i.hot {
-  background: var(--note);
-}
-.m-layer.on .m-layer-n i {
-  background: var(--bg);
-}
-
-/* Sung layers: a chip each on the corner of the melody, in the colour of its line. Tap = remove. */
-.m-lays {
-  position: absolute;
-  left: 10px;
-  top: 10px;
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  z-index: 2;
-}
-.m-lay {
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  background: var(--c);
-  color: var(--bg);
-  font-size: 13px;
-  font-weight: 600;
-  display: grid;
-  place-items: center;
-}
-.m-lay.off {
-  opacity: 0.35;
-}
-.m-lay:active,
-.m-lay-undo:active {
-  transform: scale(0.92);
-}
-.m-lay-undo {
-  height: 36px;
-  padding: 0 14px;
-  border-radius: 18px;
-  background: var(--surface-2);
-  color: var(--fg);
-  font-size: 13px;
-  font-weight: 500;
 }
 
 /* Dust: a plain flat slider in the same track as the other small rows. */
@@ -1376,7 +1315,8 @@ body::after {
 
 /* Chill: on the other corner of the melody from the wand. Fewer chord changes per tap. */
 .m-chill,
-.m-vfx {
+.m-vfx,
+.m-tune {
   position: absolute;
   left: 10px;
   bottom: 10px;
@@ -1390,6 +1330,12 @@ body::after {
   align-content: center;
   gap: 2px;
   z-index: 2;
+}
+/* Auto-tune: the melody's top-left corner. */
+.m-tune {
+  bottom: auto;
+  top: 10px;
+  color: var(--note);
 }
 /* Voice effects: the melody's top-right corner. */
 .m-vfx {
@@ -1419,27 +1365,33 @@ body::after {
   transform: scale(0.94);
 }
 .m-chill svg,
-.m-vfx svg {
+.m-vfx svg,
+.m-tune svg {
   width: 22px;
   height: 22px;
 }
-.m-chill .m-pips {
+.m-chill .m-pips,
+.m-tune .m-pips {
   display: flex;
   gap: 3px;
 }
-.m-chill .m-pips i {
+.m-chill .m-pips i,
+.m-tune .m-pips i {
   width: 5px;
   height: 5px;
   border-radius: 50%;
   background: color-mix(in srgb, var(--fg) 22%, transparent);
 }
-.m-chill .m-pips i.hot {
+.m-chill .m-pips i.hot,
+.m-tune .m-pips i.hot {
   background: var(--note);
 }
-.m-chill.lit {
+.m-chill.lit,
+.m-tune.lit {
   background: color-mix(in srgb, var(--note) 22%, var(--surface-2));
 }
-.m-chill:active {
+.m-chill:active,
+.m-tune:active {
   transform: scale(0.94);
 }
 /* What a tap just changed, said quietly over the melody. */
@@ -1896,4 +1848,31 @@ body {
   padding: 8px 10px 0;
   color: var(--muted);
   font-size: 13px;
+}
+
+/* Settings: one sheet, grouped (song · band · sound · phone), each group a small heading and its rows. */
+.m-set {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 86%;
+  padding: 10px 14px max(18px, env(safe-area-inset-bottom));
+}
+.m-set .m-sub {
+  margin: 0;
+  padding: 10px 4px 0;
+}
+.m-set .m-sub:first-of-type {
+  padding-top: 0;
+}
+.m-set .m-facts {
+  display: flex;
+  gap: 8px;
+}
+.m-set .m-dial {
+  height: 56px;
+}
+.m-set .m-track,
+.m-set .m-dial {
+  background: color-mix(in srgb, var(--fg) 5%, var(--sheet));
 }

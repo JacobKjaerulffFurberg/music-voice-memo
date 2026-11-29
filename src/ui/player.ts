@@ -362,7 +362,14 @@ export class Player {
     const g = ctx.createGain();
     g.gain.setValueAtTime(level, when);
     g.gain.setTargetAtTime(0, when + hold, fade);
-    src.connect(g).connect(dest);
+    if (kind === 'hat' || kind === 'open') {
+      // Hats lose their fizz as they get softer (and soft is what fast beats play): ~9 kHz loud, ~4 kHz quiet.
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 3500 + 6000 * Math.min(1, v);
+      lp.Q.value = 0.5;
+      src.connect(lp).connect(g).connect(dest);
+    } else src.connect(g).connect(dest);
     src.start(when);
     this.nodes.push(src);
     return true;
@@ -1270,7 +1277,8 @@ export class Player {
         const stop = at + (n.start + n.duration - a0);
         const vel = Math.max(0.12, Math.min(1, n.velocity * (0.9 + 0.2 * Math.random())));
         const hz = mtof(n.midi, o.backingTuningCents);
-        if (sound === 'pad') this.pad(ctx, bus, hz, t, stop, vel);
+        if (n.bell) this.bell(ctx, this.twinkleBus(ctx, o), hz, t, vel);
+        else if (sound === 'pad') this.pad(ctx, bus, hz, t, stop, vel);
         else if (sound === 'pluck') this.pluck(ctx, bus, hz, t, vel, !!n.bass, n.duration);
         else this.rhodes(ctx, bus, hz, t, stop, vel, n.bass ? 0.2 : 0.14);
       }
@@ -1446,22 +1454,23 @@ export class Player {
     }
   }
 
-  /** One note of a slow pad: two soft voices a few cents apart that swell in over a second and let go in about one more. */
+  /** One note of a soft pad: two voices a few cents apart that come in quickly, settle a little, and let go. */
   private pad(ctx: BaseAudioContext, dest: AudioNode, hz: number, start: number, end: number, vel: number): void {
     const balance = hz > 330 ? Math.pow(330 / hz, 0.5) : 1;
     const peak = 0.05 * vel * balance;
     const hold = Math.max(start + 0.4, end);
     const env = ctx.createGain();
     env.gain.setValueAtTime(0, start);
-    env.gain.linearRampToValueAtTime(peak, start + Math.min(0.3, (hold - start) * 0.4));
-    env.gain.setTargetAtTime(0, hold, 0.2);
+    env.gain.linearRampToValueAtTime(peak, start + Math.min(0.12, (hold - start) * 0.3));
+    env.gain.setTargetAtTime(peak * 0.7, start + 0.15, 0.9); // settles instead of hanging in the air
+    env.gain.setTargetAtTime(0, hold, 0.16);
     const soft = ctx.createBiquadFilter();
     soft.type = 'lowpass';
     soft.frequency.value = Math.min(1800, hz * 3);
     soft.connect(env).connect(dest);
     for (const [cents, pan] of [
-      [-7, -0.5],
-      [7, 0.5],
+      [-4, -0.4],
+      [4, 0.4],
     ]) {
       const osc = ctx.createOscillator();
       osc.type = 'triangle';
@@ -1471,6 +1480,48 @@ export class Player {
       osc.connect(side).connect(soft);
       osc.start(start);
       osc.stop(hold + 2);
+      this.nodes.push(osc);
+    }
+  }
+
+  private twinkles = new WeakMap<BaseAudioContext, AudioNode>();
+  /** Dream's bells: past the pad's dark filter, straight to the band's level, with plenty of room around them. */
+  private twinkleBus(ctx: BaseAudioContext, o: PlayOptions): AudioNode {
+    let bus = this.twinkles.get(ctx);
+    if (!bus) {
+      this.compChain(ctx, o);
+      const level = this.chains(ctx).comp!.level;
+      const g = ctx.createGain();
+      g.gain.value = 1;
+      const tone = ctx.createBiquadFilter();
+      tone.type = 'lowpass';
+      tone.frequency.value = 6500;
+      g.connect(tone).connect(level);
+      this.roomSend(ctx, tone, level).gain.value = 0.55;
+      this.twinkles.set(ctx, g);
+      bus = g;
+    }
+    return bus;
+  }
+
+  /** A small soft bell, high up: a sine with a faint glassy overtone, ringing out on its own. */
+  private bell(ctx: BaseAudioContext, dest: AudioNode, hz: number, start: number, vel: number): void {
+    const peak = 0.06 * vel;
+    for (const [mult, level, ring] of [
+      [1, 1, 0.55],
+      [2.76, 0.18, 0.18],
+      [5.4, 0.05, 0.08],
+    ]) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.value = hz * mult * Math.pow(2, (Math.random() - 0.5) * 4 / 1200);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0, start);
+      g.gain.linearRampToValueAtTime(peak * level, start + 0.003);
+      g.gain.setTargetAtTime(0, start + 0.003, ring);
+      osc.connect(g).connect(dest);
+      osc.start(start);
+      osc.stop(start + ring * 7);
       this.nodes.push(osc);
     }
   }
@@ -1524,24 +1575,45 @@ export class Player {
   private bassNote(ctx: BaseAudioContext, dest: AudioNode, hz: number, start: number, end: number, vel: number): void {
     const peak = 0.24 * vel;
     const hold = Math.max(start + 0.09, end);
+    // Like a string: plucked, then dying away on its own (a held note fades, it doesn't sit flat).
     const env = ctx.createGain();
+    const attack = 0.008 + 0.01 * Math.random();
     env.gain.setValueAtTime(0, start);
-    env.gain.linearRampToValueAtTime(peak, start + 0.012);
-    env.gain.setTargetAtTime(peak * 0.72, start + 0.012, 0.22);
-    env.gain.setTargetAtTime(0, hold, 0.05);
+    env.gain.linearRampToValueAtTime(peak, start + attack);
+    env.gain.setTargetAtTime(peak * 0.6, start + attack, 0.12);
+    env.gain.setTargetAtTime(peak * 0.3, start + 0.35, 0.6);
+    env.gain.setTargetAtTime(0, hold, 0.045);
+    // Harder = brighter for a moment; soft notes stay round.
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
-    lp.Q.value = 0.6;
-    lp.frequency.setValueAtTime(Math.min(1100, hz * 9), start);
-    lp.frequency.setTargetAtTime(Math.min(520, hz * 5), start + 0.01, 0.12);
+    lp.Q.value = 0.7;
+    lp.frequency.setValueAtTime(Math.min(1500, hz * (5 + 7 * vel)), start);
+    lp.frequency.setTargetAtTime(Math.min(480, hz * 4), start + 0.01, 0.09 + 0.08 * vel);
     lp.connect(env).connect(dest);
+    // The finger on the string: a tiny low thump at the start.
+    const thump = ctx.createBufferSource();
+    thump.buffer = this.noiseBuffer(ctx);
+    const thumpLp = ctx.createBiquadFilter();
+    thumpLp.type = 'lowpass';
+    thumpLp.frequency.value = 420;
+    const thumpG = ctx.createGain();
+    thumpG.gain.setValueAtTime(0.18 * vel, start);
+    thumpG.gain.setTargetAtTime(0, start + 0.004, 0.012);
+    thump.connect(thumpLp).connect(thumpG).connect(dest);
+    thump.start(start, Math.random() * 0.5);
+    thump.stop(start + 0.08);
+    this.nodes.push(thump);
+    // Each note lands a few cents flat and slides into tune, and never quite at the same pitch twice.
+    const scoop = Math.pow(2, -(10 + 18 * Math.random()) / 1200);
+    const drift = Math.pow(2, (Math.random() - 0.5) * 6 / 1200);
     for (const [type, level] of [
       ['sine', 1],
       ['triangle', 0.32],
     ] as const) {
       const osc = ctx.createOscillator();
       osc.type = type;
-      osc.frequency.value = hz;
+      osc.frequency.setValueAtTime(hz * drift * scoop, start);
+      osc.frequency.setTargetAtTime(hz * drift, start, 0.018);
       const g = ctx.createGain();
       g.gain.value = level;
       osc.connect(g).connect(lp);

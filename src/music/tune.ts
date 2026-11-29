@@ -79,3 +79,86 @@ export function tuneVoice(samples: Float32Array, sampleRate: number, notes: Tune
   });
   return out;
 }
+
+/** The sung pitch, frame by frame (the analysis' pitch track). */
+export interface PitchFrames {
+  f0Hz: ArrayLike<number>;
+  confidence: ArrayLike<number>;
+  hopSec: number;
+}
+
+/**
+ * Hard tune: every moment of every note is pulled onto its pitch, not just the note's centre, so
+ * wobbles, drift and most of the vibrato flatten out: the clean "auto-tune" sound. `amount` 0–1.
+ *
+ * How (TD-PSOLA, the classic way to retune a voice): the note is cut into small grains, one per
+ * period of the voice (two periods long, Hann-windowed), and laid back down one *target* period
+ * apart, each taken from where the voice was at that moment. Length and timing never change, and
+ * the voice keeps its own colour. Notes further than a slip from their pitch, and everything
+ * between notes, are left as sung.
+ */
+export function hardTune(samples: Float32Array, sampleRate: number, notes: TuneNote[], frames: PitchFrames, tuningCents = 0, amount = 1): Float32Array {
+  const out = new Float32Array(samples);
+  const fade = Math.round(sampleRate * 0.012);
+  const amt = Math.max(0, Math.min(1, amount));
+  const sorted = [...notes].sort((a, b) => a.start - b.start);
+  /** Median confident pitch around a time (Hz), or 0. */
+  const pitchAt = (t: number): number => {
+    const a = Math.max(0, Math.floor((t - 0.015) / frames.hopSec));
+    const b = Math.min(frames.f0Hz.length - 1, Math.ceil((t + 0.015) / frames.hopSec));
+    const xs: number[] = [];
+    for (let i = a; i <= b; i++) if (frames.f0Hz[i] > 0 && frames.confidence[i] >= 0.3) xs.push(frames.f0Hz[i]);
+    if (!xs.length) return 0;
+    xs.sort((p, q) => p - q);
+    return xs[xs.length >> 1];
+  };
+  sorted.forEach((n, i) => {
+    const want = 440 * Math.pow(2, (n.midi - 69 + tuningCents / 100) / 12);
+    if (!(n.hz > 0) || Math.abs(12 * Math.log2(want / n.hz)) > MAX_SHIFT) return; // not a slip: left as sung
+    const prev = sorted[i - 1];
+    const next = sorted[i + 1];
+    const end = n.start + n.duration;
+    const a = Math.max(0, n.start - 0.03, prev ? (prev.start + prev.duration + n.start) / 2 : 0);
+    const b = Math.min(samples.length / sampleRate, end + 0.08, next ? Math.max(end, (end + next.start) / 2) : Infinity);
+    const i0 = Math.max(0, Math.round(a * sampleRate) - fade);
+    const i1 = Math.min(samples.length, Math.round(b * sampleRate) + fade);
+    const len = i1 - i0;
+    /** The voice's pitch at a sample (a glitch in the track falls back on the note's own pitch). */
+    const hzAt = (j: number): number => {
+      const hz = pitchAt(j / sampleRate);
+      return hz > 0 && Math.abs(12 * Math.log2(hz / n.hz)) < MAX_SHIFT + 0.5 ? hz : n.hz;
+    };
+    const maxP = Math.ceil(sampleRate / 60);
+    if (len < 4 * maxP) return;
+    // Analysis marks: one per period of the voice as sung.
+    const marks: number[] = [];
+    for (let j = i0; j < i1; j += sampleRate / hzAt(j)) marks.push(j);
+    if (marks.length < 3) return;
+    const acc = new Float32Array(len);
+    const norm = new Float32Array(len);
+    // Synthesis marks: one per *target* period; each takes the grain sung nearest that moment.
+    let m = 0;
+    for (let sj = i0; sj < i1; ) {
+      while (m + 1 < marks.length && Math.abs(marks[m + 1] - sj) <= Math.abs(marks[m] - sj)) m++;
+      const am = marks[m];
+      const sung = hzAt(am);
+      const target = sung * Math.pow(2, (12 * Math.log2(want / sung) * amt) / 12);
+      const P = Math.round(sampleRate / sung);
+      for (let k = -P; k < P; k++) {
+        const src = Math.round(am) + k;
+        const dst = Math.round(sj) + k - i0;
+        if (src < 0 || src >= samples.length || dst < 0 || dst >= len) continue;
+        const w = 0.5 + 0.5 * Math.cos((Math.PI * k) / P);
+        acc[dst] += w * samples[src];
+        norm[dst] += w;
+      }
+      sj += sampleRate / target;
+    }
+    for (let k = 0; k < len; k++) {
+      const moved = norm[k] > 0.05 ? acc[k] / Math.max(1, norm[k]) : samples[i0 + k];
+      const w = Math.min(1, k / fade, (len - 1 - k) / fade);
+      out[i0 + k] = out[i0 + k] * (1 - w) + moved * w;
+    }
+  });
+  return out;
+}
