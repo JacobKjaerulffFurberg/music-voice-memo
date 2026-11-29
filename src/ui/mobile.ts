@@ -1434,12 +1434,73 @@ export function mountMobile(root: HTMLElement): void {
   /** Slide a sheet away, then hide it. */
   function closeSheet(el: HTMLElement): void {
     if (el.hidden || el.classList.contains('out')) return;
+    el.querySelector<HTMLElement>('.m-sheet-panel')?.style.removeProperty('animation'); // after a swipe that sprang back
     el.classList.add('out');
     setTimeout(() => {
       el.hidden = true;
       el.classList.remove('out');
     }, 230);
   }
+  /**
+   * Every sheet can be swiped down to close, like any phone sheet: drag it (from the top of its
+   * content) and it follows the finger; let go far or fast enough and it slides away, else it
+   * springs back. Sideways moves (swiping an idea away) are left alone.
+   */
+  function swipeToClose(sh: HTMLElement): void {
+    const panel = sh.querySelector<HTMLElement>('.m-sheet-panel');
+    if (!panel) return;
+    let x0 = 0;
+    let y0 = -1;
+    let dy = 0;
+    let t0 = 0;
+    let pulling = false;
+    panel.addEventListener('touchstart', (e) => {
+      y0 = panel.scrollTop > 0 ? -1 : e.touches[0].clientY;
+      x0 = e.touches[0].clientX;
+      dy = 0;
+      t0 = performance.now();
+      pulling = false;
+    }, { passive: true });
+    panel.addEventListener('touchmove', (e) => {
+      if (y0 < 0) return;
+      const ddx = e.touches[0].clientX - x0;
+      const ddy = e.touches[0].clientY - y0;
+      if (!pulling) {
+        if (Math.abs(ddy) < 8 && Math.abs(ddx) < 8) return;
+        if (ddy <= 0 || Math.abs(ddx) > Math.abs(ddy)) {
+          y0 = -1; // a scroll or a sideways swipe: not ours
+          return;
+        }
+        pulling = true;
+        panel.style.animation = 'none';
+        panel.style.transition = 'none';
+      }
+      dy = Math.max(0, ddy);
+      panel.style.transform = `translateY(${dy}px)`;
+    }, { passive: true });
+    panel.addEventListener('touchend', () => {
+      if (!pulling) return;
+      pulling = false;
+      y0 = -1;
+      const fast = dy / Math.max(1, performance.now() - t0) > 0.6;
+      panel.style.transition = 'transform 200ms ease';
+      if (dy > 90 || (fast && dy > 30)) {
+        panel.style.transform = 'translateY(100%)';
+        setTimeout(() => {
+          sh.hidden = true;
+          panel.style.transform = '';
+          panel.style.transition = '';
+          panel.style.animation = '';
+          if (sh.id === 'm-settings') $<HTMLButtonElement>('m-adv').setAttribute('aria-pressed', 'false');
+        }, 200);
+      } else {
+        // Back up (its opening animation stays off until it closes, so it doesn't replay).
+        panel.style.transform = '';
+        setTimeout(() => (panel.style.transition = ''), 200);
+      }
+    });
+  }
+  queueMicrotask(() => document.querySelectorAll<HTMLElement>('.m-sheet').forEach(swipeToClose));
   const pickerBody = $<HTMLDivElement>('m-picker-body');
   function openPicker(i: number): void {
     const c = chords[i];
