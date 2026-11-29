@@ -126,6 +126,7 @@ const TEMPLATE = `
   <button class="m-upd-pill" id="m-upd-pill" hidden>New version · update</button>
   <div class="m-busy" id="m-busy" hidden>
     <div class="m-load" id="m-busy-load"></div>
+    <video class="m-busy-vid" id="m-busy-vid" playsinline loop muted hidden aria-label="Your video: tap for sound"></video>
     <p class="m-hint" id="m-busy-word"></p>
     <div class="m-busy-acts" id="m-busy-acts" hidden>
       <button class="m-busy-go" id="m-busy-share">Share</button>
@@ -2679,18 +2680,27 @@ export function mountMobile(root: HTMLElement): void {
         // Sharing needs a fresh tap (the one on Share is too long ago by now): offer it.
         word('ready');
         busyWord.classList.add('ready');
+        // A video plays right here (quietly, round and round; a tap gives it sound), so you see it before it goes out.
+        if (blob.type.startsWith('video/')) {
+          busyLoad.hidden = true;
+          busyWord.hidden = true;
+          busyVid.src = URL.createObjectURL(blob);
+          busyVid.muted = true;
+          busyVid.hidden = false;
+          void busyVid.play().catch(() => undefined);
+        }
         busyShare.textContent = isNativeApp() || typeof navigator.canShare === 'function' ? 'Share' : 'Save';
         busyActs.hidden = false;
         busyShare.hidden = false;
         busyShare.onclick = () => {
           handOver(blob, name)
             .then((how) => {
-              if (how !== 'cancelled') busy.hidden = true;
+              if (how !== 'cancelled') closeBusy();
             })
             .catch((e: unknown) => word(`couldn't share: ${e instanceof Error ? e.message : String(e)}`));
         };
       } catch (e) {
-        busy.hidden = true;
+        closeBusy();
         title.textContent = `Couldn't export: ${e instanceof Error ? e.message : String(e)}`;
       } finally {
         clearInterval(tick);
@@ -2703,7 +2713,25 @@ export function mountMobile(root: HTMLElement): void {
   const busyWord = $<HTMLParagraphElement>('m-busy-word');
   const busyActs = $<HTMLDivElement>('m-busy-acts');
   const busyShare = $<HTMLButtonElement>('m-busy-share');
-  $<HTMLButtonElement>('m-busy-done').addEventListener('click', () => (busy.hidden = true));
+  const busyVid = $<HTMLVideoElement>('m-busy-vid');
+  busyVid.addEventListener('click', () => {
+    busyVid.muted = !busyVid.muted;
+    if (!busyVid.muted) busyVid.currentTime = 0;
+    void busyVid.play().catch(() => undefined);
+  });
+  function closeBusy(): void {
+    busy.hidden = true;
+    busyVid.pause();
+    busyVid.hidden = true;
+    busyLoad.hidden = false;
+    busyWord.hidden = false;
+    if (busyVid.src) {
+      URL.revokeObjectURL(busyVid.src);
+      busyVid.removeAttribute('src');
+      busyVid.load();
+    }
+  }
+  $<HTMLButtonElement>('m-busy-done').addEventListener('click', closeBusy);
 
   /** Where the music you hear is, in the open take's time. While the song plays: -1 when it's in another part. */
   function heardAt(): number {
