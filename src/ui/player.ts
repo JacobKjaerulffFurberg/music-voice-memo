@@ -796,8 +796,8 @@ export class Player {
     }
   }
 
-  /** Play something already rendered (a whole song): straight out, `position` follows it. */
-  async playBuffer(buf: AudioBuffer): Promise<void> {
+  /** Play something already rendered (a whole song) from `from` seconds: straight out, `position` follows it. */
+  async playBuffer(buf: AudioBuffer, from = 0): Promise<void> {
     this.stop();
     const ctx = this.live();
     if (ctx.state !== 'running') await ctx.resume().catch(() => undefined);
@@ -805,15 +805,16 @@ export class Player {
     src.buffer = buf;
     src.connect(ctx.destination);
     const t0 = ctx.currentTime + 0.05;
-    src.start(t0);
+    from = Math.max(0, Math.min(from, buf.duration));
+    src.start(t0, from);
     this.playing = true;
     stayAwake('playing', true);
-    this.segments = [{ start: 0, end: buf.duration, at: t0, nodes: [src] }];
+    this.segments = [{ start: from, end: buf.duration, at: t0, nodes: [src] }];
     this.endTimer = setTimeout(() => {
       this.stop(false);
       this.stopped = 0;
       this.onEnded?.();
-    }, buf.duration * 1000 + 100);
+    }, (buf.duration - from) * 1000 + 100);
   }
 
   /** How far ahead (s) sound is queued while playing, and in steps of how long. */

@@ -2033,3 +2033,137 @@ body {
   background: color-mix(in srgb, var(--bg) 25%, transparent);
   transition: width 200ms linear;
 }
+
+/* Parts side by side: dots along the bottom of the melody (the one you're on says what it is), then (+). */
+.m-pager {
+  position: absolute;
+  left: 72px;
+  right: 72px;
+  bottom: 22px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  z-index: 3;
+  pointer-events: none;
+}
+.m-dot {
+  pointer-events: auto;
+  min-width: 12px;
+  height: 12px;
+  padding: 0;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--fg) 22%, transparent);
+  color: var(--fg);
+  font-size: 0;
+  /* A bigger finger target than the dot itself. */
+  outline: 10px solid transparent;
+}
+.m-dot.cur {
+  height: 26px;
+  padding: 0 12px;
+  border-radius: 13px;
+  background: var(--surface-2);
+  font-family: var(--serif);
+  font-size: 14px;
+}
+.m-dot-plus {
+  min-width: 26px;
+  height: 26px;
+  border-radius: 13px;
+  font-size: 18px;
+  line-height: 1;
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.m-dot-plus.cur {
+  color: var(--bg);
+  background: var(--accent);
+  padding: 0;
+  font-family: inherit;
+  font-size: 18px;
+}
+/* The (+) page: a new part, or an idea you already have. */
+.m-plus {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 14px;
+  padding: 0 28px 40px;
+  background: var(--surface);
+  border-radius: inherit;
+  touch-action: pan-y;
+}
+.m-plus[hidden] {
+  display: none;
+}
+.m-plus-go {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 64px;
+  border-radius: 22px;
+  background: var(--surface-2);
+  color: var(--fg);
+  font-size: 17px;
+}
+.m-plus-go:first-child {
+  background: var(--accent);
+  color: var(--bg);
+}
+.m-plus-go svg {
+  width: 24px;
+  height: 24px;
+}
+/* A page sliding in from the right (next) or the left (back). */
+.m-melody-wrap.m-in-r .m-melody,
+.m-melody-wrap.m-in-r .m-plus {
+  animation: m-page-r 320ms cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+.m-melody-wrap.m-in-l .m-melody,
+.m-melody-wrap.m-in-l .m-plus {
+  animation: m-page-l 320ms cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+@keyframes m-page-r {
+  from {
+    transform: translateX(36%);
+    opacity: 0;
+  }
+}
+@keyframes m-page-l {
+  from {
+    transform: translateX(-36%);
+    opacity: 0;
+  }
+}
+.m-melody {
+  transition: transform 220ms ease;
+}
+/* Play while the song is being put together. */
+.m-play.mixing {
+  animation: m-mixing 900ms ease-in-out infinite;
+}
+@keyframes m-mixing {
+  50% {
+    transform: scale(0.94);
+    opacity: 0.75;
+  }
+}
+.m-add-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 2px;
+}
+.m-add-row {
+  border-radius: 14px;
+  background: var(--surface);
+}
+/* Pages slide inside the melody, not over the rest of the screen. */
+.m-melody-wrap {
+  overflow: hidden;
+}

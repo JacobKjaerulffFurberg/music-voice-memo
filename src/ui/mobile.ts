@@ -92,6 +92,11 @@ const TEMPLATE = `
       <button class="m-vfx" id="m-vfx" aria-label="Voice effects">${ICON.sparkle}<span class="m-pips" id="m-vfx-pips"></span></button>
       <button class="m-chill" id="m-chill" aria-label="Chill the chords">${ICON.cup}<span class="m-pips" id="m-chill-pips"></span></button>
       <button class="m-wand" id="m-wand" aria-label="Magic wand: a new take on the whole beat">${ICON.wand}</button>
+      <div class="m-pager" id="m-pager"></div>
+      <div class="m-plus" id="m-plus" hidden>
+        <button class="m-plus-go" id="m-plus-new">${ICON.mic}<span>New part</span></button>
+        <button class="m-plus-go" id="m-plus-add">${ICON.parts}<span>Add an idea</span></button>
+      </div>
       <div class="m-toast" id="m-toast" aria-live="polite"></div>
     </div>
     <div class="m-track" id="m-vibes">${VIBES.map((v) => `<button class="m-vibe" data-vibe="${v.id}" aria-pressed="false"><i></i>${v.label}</button>`).join('')}</div>
@@ -245,7 +250,11 @@ export function mountMobile(root: HTMLElement): void {
   /** The parts of the song the open take belongs to, in order (just the take when it stands alone). */
   let songParts: RecordingMeta[] = [];
   /** The whole song, rendered (kept until a part changes), and whether it is what's playing. */
-  let songMix: { key: string; buf: AudioBuffer; starts: number[] } | null = null;
+  let songMix: { key: string; buf: AudioBuffer; starts: number[]; parts: { id: string; start: number; from: number }[] } | null = null;
+  /** On the (+) page after the last part: record a new part or add an idea. */
+  let onPlus = false;
+  /** A part is being slid in (while the song plays the view follows it). */
+  let switching = false;
   let songPlaying = false;
   let mixing = false;
   /** The next take recorded is another part of this song: its tempo, key, band and sound. */
@@ -628,6 +637,11 @@ export function mountMobile(root: HTMLElement): void {
       title.classList.remove('can');
     }
     if (v === 'recording') hint.textContent = '';
+    if (v !== 'result' && onPlus) {
+      // Leaving the melody: back from the (+) page to the parts.
+      onPlus = false;
+      $<HTMLElement>('m-plus').hidden = true;
+    }
     paintUndo();
     root.querySelector('#m-adv')?.classList.toggle('away', v !== 'result');
   }
@@ -1112,6 +1126,8 @@ export function mountMobile(root: HTMLElement): void {
   }
   /** While a trim handle is held: which one, and where it is (recording time). Applied on release. */
   let trimDrag: { end: 'start' | 'end'; t: number } | null = null;
+  /** A tap on empty melody: the cue goes there when the finger lifts (unless it was a swipe). */
+  let pendingCue: number | null = null;
 
   function take(): StoredRecording | null {
     const rec0 = current;
@@ -1227,6 +1243,7 @@ export function mountMobile(root: HTMLElement): void {
     const partsN = $<HTMLElement>('m-parts-n');
     partsN.hidden = !inSong;
     partsN.textContent = String(songParts.length);
+    drawPager();
     title.classList.add('can');
     const [tonic, mode] = s.key ? [s.key.name.split(' ')[0], s.key.name.split(' ')[1] ?? ''] : ['—', 'key'];
     $<HTMLElement>('m-key').textContent = tonic;
@@ -1870,7 +1887,7 @@ export function mountMobile(root: HTMLElement): void {
 
     // Chords: a faint line at each change (names live on the chips below); the one sounding now is lit.
     // Each chord's stretch is washed in its colour; the one sounding now is brighter.
-    const pos = player.playing ? player.heardPosition : -1;
+    const pos = heardAt();
     for (const ch of chords) {
       const xx = g.x(ch.start);
       const w = g.x(ch.start + ch.duration) - xx;
@@ -2038,8 +2055,8 @@ export function mountMobile(root: HTMLElement): void {
     c.lineTo(xc, g.H - 32);
     c.closePath();
     c.fill();
-    if (player.playing) {
-      const xp = g.x(player.heardPosition);
+    if (heardAt() >= 0) {
+      const xp = g.x(heardAt());
       c.strokeStyle = col.accent;
       c.lineWidth = 2;
       c.beginPath();
@@ -2113,7 +2130,7 @@ export function mountMobile(root: HTMLElement): void {
     }
     const i = shown.findIndex((nn) => t >= nn.start - 0.05 && t <= nn.start + nn.duration + 0.05);
     if (i < 0) {
-      setCue(Math.max(0, t));
+      pendingCue = Math.max(0, t);
       return;
     }
     const gh = ghosts.find((x) => x.i === i);
@@ -2150,6 +2167,12 @@ export function mountMobile(root: HTMLElement): void {
     draw();
   });
   canvas.addEventListener('pointerup', () => {
+    if (pendingCue !== null) {
+      const t = pendingCue;
+      pendingCue = null;
+      setCue(t);
+      return;
+    }
     if (trimDrag && current) {
       const dur0 = current.samples.length / current.sampleRate;
       const tr = { start: current.trim?.start ?? 0, end: current.trim?.end ?? dur0, [trimDrag.end]: trimDrag.t };
@@ -2177,6 +2200,7 @@ export function mountMobile(root: HTMLElement): void {
     }
   });
   canvas.addEventListener('pointercancel', () => {
+    pendingCue = null;
     trimDrag = null;
     drag = null;
     draw();
@@ -2361,6 +2385,19 @@ export function mountMobile(root: HTMLElement): void {
   const busyShare = $<HTMLButtonElement>('m-busy-share');
   $<HTMLButtonElement>('m-busy-done').addEventListener('click', () => (busy.hidden = true));
 
+  /** Where the music you hear is, in the open take's time. While the song plays: -1 when it's in another part. */
+  function heardAt(): number {
+    if (!player.playing) return -1;
+    const t = player.heardPosition;
+    if (!songPlaying || !songMix) return t;
+    const q = songPartAt(t);
+    return q && q.id === current?.id ? t - q.start + q.from : -1;
+  }
+  function songPartAt(t: number): NonNullable<typeof songMix>['parts'][number] | undefined {
+    let q = songMix?.parts[0];
+    for (const x of songMix?.parts ?? []) if (t >= x.start) q = x;
+    return q;
+  }
   function stopPlayback(): void {
     player.stop();
     if (songPlaying) {
@@ -2403,7 +2440,16 @@ export function mountMobile(root: HTMLElement): void {
     const nowMs = performance.now();
     if (nowMs - followAt < 30) return;
     followAt = nowMs;
-    const p = player.heardPosition;
+    if (songPlaying && !switching) {
+      // The song moves on: so does the screen, to the part you hear.
+      const q = songPartAt(player.heardPosition);
+      if (q && q.id !== current?.id) {
+        const at = songParts.findIndex((x) => x.id === q.id);
+        const here = songParts.findIndex((x) => x.id === current?.id);
+        void goPart(q.id, at >= here ? 1 : -1);
+      }
+    }
+    const p = heardAt();
     let idx = -1;
     chords.forEach((c, i) => {
       if (p >= c.start && p < c.start + c.duration) idx = i;
@@ -2421,6 +2467,7 @@ export function mountMobile(root: HTMLElement): void {
   }
   playBtn.addEventListener('click', () => {
     if (player.playing) stopPlayback();
+    else if (songParts.length > 1) void playSong();
     else {
       const [t0] = span();
       void startPlayback(Math.max(cue, t0 - 0.2));
@@ -2622,7 +2669,7 @@ export function mountMobile(root: HTMLElement): void {
       main.addEventListener('pointercancel', letGo);
     }
     songBody.querySelector('[data-add]')?.addEventListener('click', () => void recordPart());
-    songBody.querySelector('[data-play]')?.addEventListener('click', () => void playSong());
+    songBody.querySelector('[data-play]')?.addEventListener('click', () => void playSong(true));
     songBody.querySelector('[data-mp3]')?.addEventListener('click', () => {
       if (exporting || mixing) return;
       if (!unlocked()) return void paywall('MP3 is in the full version');
@@ -2652,21 +2699,21 @@ export function mountMobile(root: HTMLElement): void {
    * The whole song: every part rendered on its own whole bars, then laid end to end. The page works
    * out one take at a time (its notes, chords, band), so it borrows itself for each part in turn.
    */
-  async function mixSong(progress: (f: number) => void): Promise<{ buf: AudioBuffer; starts: number[] } | null> {
+  async function mixSong(progress: (f: number) => void): Promise<NonNullable<typeof songMix> | null> {
     const home = current;
     if (!home || songParts.length < 2) return null;
     const recs = (await Promise.all(songParts.map((m) => (m.id === home.id ? home : loadRecording(m.id))))).filter((r): r is StoredRecording => !!r?.analysis);
     const key = recs.map((r) => `${r.id}${snapOf(r).data}`).join('|');
     if (songMix?.key === key) return songMix;
     const keepCue = cue;
-    const jobs: { p: NonNullable<ReturnType<typeof playOptions>>; len: number }[] = [];
+    const jobs: { id: string; p: NonNullable<ReturnType<typeof playOptions>>; len: number; from: number }[] = [];
     try {
       for (const r of recs) {
         current = r;
         render();
         const lp = loopSpan();
         const p = lp ? playOptions(lp[0], lp) : null;
-        if (p && lp) jobs.push({ p, len: lp[1] - lp[0] });
+        if (p && lp) jobs.push({ id: r.id, p, len: lp[1] - lp[0], from: lp[0] });
       }
     } finally {
       current = home;
@@ -2690,29 +2737,35 @@ export function mountMobile(root: HTMLElement): void {
     );
     const buf = new AudioBuffer({ numberOfChannels: joined.channels.length, length: joined.channels[0].length, sampleRate: sr });
     joined.channels.forEach((d, c) => buf.copyToChannel(d as Float32Array<ArrayBuffer>, c));
-    songMix = { key, buf, starts: joined.starts.map((x) => x / sr) };
+    const starts = joined.starts.map((x) => x / sr);
+    songMix = { key, buf, starts, parts: jobs.map((j, i) => ({ id: j.id, start: starts[i], from: j.from })) };
     return songMix;
   }
 
-  async function playSong(): Promise<void> {
+  /** Play the song, left to right, from the part on screen (fromStart: from its first part). */
+  async function playSong(fromStart = false): Promise<void> {
     if (mixing) return;
     if (songPlaying) return stopPlayback();
     stopPlayback();
     const btn = songBody.querySelector<HTMLElement>('[data-play]');
     mixing = true;
     btn?.classList.add('busy');
+    playBtn.classList.add('mixing');
     try {
       const mix = await mixSong((f) => btn?.style.setProperty('--p', f.toFixed(3)));
       if (!mix) return;
-      await player.playBuffer(mix.buf);
+      const here = fromStart ? undefined : mix.parts.find((q) => q.id === current?.id);
+      await player.playBuffer(mix.buf, here?.start ?? 0);
       songPlaying = true;
       playBtn.innerHTML = ICON.stop;
       playBtn.setAttribute('aria-label', 'Stop');
       if (!songSheet.hidden) drawSong();
+      follow();
     } catch (e) {
       flashHint(`couldn't play the song: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       mixing = false;
+      playBtn.classList.remove('mixing');
       btn?.classList.remove('busy');
       btn?.style.removeProperty('--p');
     }
@@ -2730,6 +2783,170 @@ export function mountMobile(root: HTMLElement): void {
     mix.starts.forEach((s, i) => (t >= s ? (at = i) : undefined));
     songBody.querySelectorAll<HTMLElement>('.m-sect').forEach((r, i) => r.classList.toggle('now', i === at));
     requestAnimationFrame(lightPart);
+  }
+
+  // ---------- parts side by side ----------
+  // The parts lie left to right like pages: swipe the melody sideways to the next or the one before,
+  // and past the last one there is (+): a new part, or an idea you already have. The dots along the
+  // bottom of the melody show where you are; Play runs the song from here and the pages follow it.
+  const melodyWrap = canvas.parentElement as HTMLElement;
+  const pagerEl = $<HTMLDivElement>('m-pager');
+  const plusEl = $<HTMLDivElement>('m-plus');
+
+  function drawPager(): void {
+    const parts = songParts.length > 1 ? songParts : [];
+    const dots = parts.map((p, i) => {
+      const here = !onPlus && p.id === current?.id;
+      const label = (here ? current?.part : p.part) ?? 'Verse';
+      return `<button class="m-dot${here ? ' cur' : ''}" data-i="${i}" aria-label="${label}">${here ? label : ''}</button>`;
+    });
+    pagerEl.innerHTML = dots.join('') + `<button class="m-dot m-dot-plus${onPlus ? ' cur' : ''}" data-plus aria-label="Add a part">+</button>`;
+  }
+  pagerEl.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>('.m-dot');
+    if (!b) return;
+    if (b.dataset.plus !== undefined) return void showPlus(true);
+    const p = songParts[Number(b.dataset.i)];
+    if (!p) return;
+    if (onPlus) return void (p.id === current?.id ? showPlus(false) : goPart(p.id, -1));
+    if (p.id !== current?.id) void goPart(p.id, songParts.indexOf(p) > songParts.findIndex((x) => x.id === current?.id) ? 1 : -1);
+  });
+
+  /** The page slides in from the side it came from. */
+  function slideIn(dir: number): void {
+    melodyWrap.classList.remove('m-in-l', 'm-in-r');
+    void melodyWrap.offsetWidth;
+    melodyWrap.classList.add(dir > 0 ? 'm-in-r' : 'm-in-l');
+  }
+
+  function showPlus(on: boolean): void {
+    if (onPlus === on) return;
+    onPlus = on;
+    plusEl.hidden = !on;
+    slideIn(on ? 1 : -1);
+    drawPager();
+  }
+
+  async function goPart(id: string, dir: number): Promise<void> {
+    if (switching) return;
+    switching = true;
+    try {
+      await open(id, false, songPlaying);
+      slideIn(dir);
+    } finally {
+      switching = false;
+    }
+  }
+
+  function stepPart(dir: number): void {
+    const at = songParts.findIndex((p) => p.id === current?.id);
+    const last = Math.max(0, songParts.length - 1);
+    if (dir > 0) {
+      if (onPlus) return void slideIn(-1); // nothing further: a little bounce
+      if (at >= 0 && at < last) void goPart(songParts[at + 1].id, 1);
+      else showPlus(true);
+    } else {
+      if (onPlus) return showPlus(false);
+      if (at > 0) void goPart(songParts[at - 1].id, -1);
+      else slideIn(1);
+    }
+  }
+
+  // A sideways swipe on the melody. Notes move up and down and the trim handles sideways,
+  // so a swipe is a quick sideways move that didn't start on a trim handle or move a note.
+  let sw: { x: number; y: number; id: number; on: boolean; dx: number } | null = null;
+  let swiped = false;
+  melodyWrap.addEventListener('pointerdown', (e) => {
+    sw = { x: e.clientX, y: e.clientY, id: e.pointerId, on: false, dx: 0 };
+    swiped = false;
+  });
+  melodyWrap.addEventListener('pointermove', (e) => {
+    if (!sw || e.pointerId !== sw.id || view !== 'result') return;
+    const dx = e.clientX - sw.x;
+    const dy = e.clientY - sw.y;
+    if (!sw.on) {
+      if (trimDrag || drag?.moved) return void (sw = null);
+      if (Math.abs(dx) < 24 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+      sw.on = true;
+      drag = null;
+      pendingCue = null;
+    }
+    sw.dx = dx;
+    const target = onPlus ? plusEl : canvas;
+    target.style.transition = 'none';
+    target.style.transform = `translateX(${dx * 0.5}px)`;
+  });
+  const swipeEnd = (e: PointerEvent): void => {
+    const s = sw;
+    sw = null;
+    if (!s || !s.on || e.pointerId !== s.id) return;
+    swiped = true;
+    setTimeout(() => (swiped = false), 0); // only the click that ends this swipe is swallowed
+    for (const el of [canvas, plusEl]) {
+      el.style.transition = '';
+      el.style.transform = '';
+    }
+    if (Math.abs(s.dx) > 60) stepPart(s.dx < 0 ? 1 : -1);
+  };
+  melodyWrap.addEventListener('pointerup', swipeEnd);
+  melodyWrap.addEventListener('pointercancel', swipeEnd);
+  // A swipe that ends on a button isn't a tap on it.
+  melodyWrap.addEventListener('click', (e) => {
+    if (!swiped) return;
+    swiped = false;
+    e.stopPropagation();
+    e.preventDefault();
+  }, { capture: true });
+
+  $<HTMLButtonElement>('m-plus-new').addEventListener('click', () => void recordPart());
+  $<HTMLButtonElement>('m-plus-add').addEventListener('click', () => void openAddIdea());
+
+  /** Pick an idea you already have to come after the last part. */
+  async function openAddIdea(): Promise<void> {
+    const rec = current;
+    if (!rec) return;
+    const all = await listRecordings().catch(() => [] as RecordingMeta[]);
+    const others = groupSongs(all).filter((g) => songOf(g[0]) !== songOf(rec));
+    songBody.innerHTML = `<div class="m-sheet-title"><b>Add an idea</b></div><div class="m-add-list"></div>`;
+    const list = songBody.querySelector<HTMLDivElement>('.m-add-list')!;
+    if (!others.length) list.innerHTML = '<div class="m-empty">No other ideas yet</div>';
+    for (const g of others) {
+      const m = g[0];
+      const s = effectiveSettings(m.analysis, m.overrides);
+      const b = document.createElement('button');
+      b.className = 'm-take-main m-add-row';
+      const name = document.createElement('b');
+      name.textContent = m.name;
+      const meta = document.createElement('span');
+      const dur = fmt(g.reduce((t, r) => t + r.durationSec, 0));
+      meta.textContent = (g.length > 1 ? `${g.length} parts · ` : '') + (m.analysis ? `${s.key?.name ?? '—'} · ${Math.round(s.bpm)} · ${dur}` : dur);
+      b.append(name, meta);
+      b.addEventListener('click', () => void attachIdea(g));
+      list.appendChild(b);
+    }
+    songSheet.hidden = false;
+  }
+
+  /** An idea (or a whole other song) joins this song after its last part, played by the same band. */
+  async function attachIdea(group: RecordingMeta[]): Promise<void> {
+    const rec = current;
+    if (!rec || !group.length) return;
+    if (!rec.song) {
+      rec.song = rec.id;
+      rec.order = 0;
+      rec.part ??= 'Verse';
+      await quietSave(rec);
+    }
+    await loadSong();
+    const order = Math.max(0, ...songParts.map((p) => p.order ?? 0)) + 1;
+    const inherit: Partial<RecordingMeta> = {};
+    for (const k of INHERIT) if (rec[k] !== undefined) (inherit as Record<string, unknown>)[k] = rec[k];
+    for (const [i, m] of group.entries()) {
+      await patchMeta(m.id, { ...inherit, name: rec.name, song: songOf(rec), order: order + i, part: m.part ?? newPartLabel(songParts.length + i) }).catch(() => undefined);
+    }
+    songMix = null;
+    closeSheet(songSheet);
+    await goPart(group[0].id, 1);
   }
 
   // ---------- takes ----------
@@ -2833,12 +3050,13 @@ export function mountMobile(root: HTMLElement): void {
       });
   });
 
-  async function open(id: string, close = true): Promise<void> {
+  async function open(id: string, close = true, keepPlaying = false): Promise<void> {
     if (close) {
       closeSheet(sheet);
       closeSheet(songSheet);
     }
-    stopPlayback();
+    if (!keepPlaying) stopPlayback();
+    showPlus(false);
     const rec = await loadRecording(id);
     if (!rec) return;
     current = rec;
