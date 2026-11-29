@@ -99,3 +99,22 @@ export function joinParts(parts: RenderedPart[], fade: number): { channels: Floa
   });
   return { channels, starts };
 }
+
+/**
+ * Where the parts strip comes to rest after the finger lets go (slots: 0 = the (+) before the
+ * parts, 1…n the parts, n + 1 the (+) after them). Between two parts it stays where it was left,
+ * unless it is a hair off one (then it settles onto it). Partway onto a (+) end it never stays: it
+ * goes onto the (+) or back onto the part, whichever is nearer.
+ */
+export function restAt(pos: number, n: number, snap = 0.08): number {
+  const max = n + 1;
+  const p = Math.max(0, Math.min(max, pos));
+  if (p < 1 || p > n) return Math.round(p);
+  const r = Math.round(p);
+  return Math.abs(p - r) < snap ? r : p;
+}
+
+/** The part (0-based) whose card is nearest the middle of the strip at `pos`. */
+export function partAt(pos: number, n: number): number {
+  return Math.max(0, Math.min(n - 1, Math.round(pos) - 1));
+}

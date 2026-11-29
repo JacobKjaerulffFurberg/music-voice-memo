@@ -23,7 +23,7 @@ import type { Mode } from '../analysis/types';
 import { velocityOf } from '../analysis/velocity';
 import { beatPulse, buzzLevel, setBuzzLevel } from '../haptics';
 import { appendDraft, clearDraft, deleteRecording, listRecordings, loadRecording, patchMeta, saveRecording as storeRecording, takeDraft, type RecordingMeta } from '../storage/db';
-import { groupSongs, ideaCount, joinParts, newPartLabel, nextLabel, partsOf, songOf } from '../song';
+import { groupSongs, ideaCount, joinParts, newPartLabel, nextLabel, partAt, partsOf, restAt, songOf } from '../song';
 import { Player, type PlayOptions } from './player';
 import { hardTune, tuneVoice } from '../music/tune';
 import { encodeMp3, fileName, handOver, isNativeApp } from '../export/mp3';
@@ -618,6 +618,16 @@ export function mountMobile(root: HTMLElement): void {
     stage.classList.add('m-swap');
   }
   document.addEventListener('intro-done', arrive);
+  /** The top bar, the round buttons and the part's buttons wear the part's colours. */
+  let turnedTo = 0;
+  const turned = [...root.querySelectorAll<HTMLElement>('.m-top, .m-controls, .m-deck-ui')];
+  function turnTo(deg: number): void {
+    const d = Math.round(deg * 2) / 2;
+    if (d === turnedTo) return;
+    turnedTo = d;
+    const f = d ? `hue-rotate(${d}deg)` : '';
+    for (const el of turned) el.style.filter = f;
+  }
   function setView(v: View): void {
     if (v !== view) arrive();
     view = v;
@@ -637,11 +647,15 @@ export function mountMobile(root: HTMLElement): void {
       timer.textContent = '';
       hint.textContent = '';
       title.textContent = '';
-      title.classList.remove('can');
+      title.classList.remove('can', 'back');
     }
     if (v === 'recording') hint.textContent = '';
+    if (v !== 'idle' && title.classList.contains('back')) {
+      title.classList.remove('back');
+      if (v === 'recording') title.textContent = title.textContent?.replace(/^‹ /, '') ?? '';
+    }
     // Away from the parts, the colours are the vibe's own.
-    if (v !== 'result') document.documentElement.style.setProperty('--part-rot', '0deg');
+    if (v !== 'result') turnTo(0);
     paintUndo();
     root.querySelector('#m-adv')?.classList.toggle('away', v !== 'result');
   }
@@ -811,6 +825,7 @@ export function mountMobile(root: HTMLElement): void {
       await saveRecording(current, false).catch(() => undefined);
       await loadSong();
       render();
+      land();
     } else if (bpm && current?.analysis) {
       // The tap is a hint: the tempo is read from the singing, near what was tapped.
       const t = tempoNearHint(onsetsFromNotes(current.analysis.notes), bpm);
@@ -919,7 +934,7 @@ export function mountMobile(root: HTMLElement): void {
     tapBtn.classList.remove('counting');
     tapDots.forEach((d) => d.classList.remove('hot'));
     const b = tappedBpm ?? pendingPart?.bpm;
-    tapLabel.textContent = b ? `♩ ${Math.round(b)}` : 'tap tempo';
+    tapLabel.textContent = b ? `${pendingPart ? 'count in · ' : ''}♩ ${Math.round(b)}` : 'tap tempo';
   }
   tapBtn.addEventListener('pointerdown', (e) => {
     e.preventDefault();
@@ -1389,6 +1404,15 @@ export function mountMobile(root: HTMLElement): void {
   let renaming = false;
   title.addEventListener('click', () => {
     const rec = current;
+    if (rec && view === 'idle' && pendingPart) {
+      // Back to the song without recording a part.
+      pendingPart = null;
+      tappedBpm = null;
+      resetTap();
+      setView('result');
+      render();
+      return;
+    }
     if (!rec || view !== 'result' || renaming) return;
     renaming = true;
     const input = document.createElement('input');
@@ -2589,7 +2613,9 @@ export function mountMobile(root: HTMLElement): void {
     setView('idle');
     tappedBpm = null;
     resetTap();
-    hint.textContent = `${label} · tap once to count in`;
+    hint.textContent = label;
+    title.textContent = `‹ ${rec.name}`;
+    title.classList.add('back');
   }
 
   /** The parts in this order, from now on. */
@@ -2616,12 +2642,17 @@ export function mountMobile(root: HTMLElement): void {
     // parts with a picture of each. Drag to reorder, tap a label to change it, swipe one away.
     snapCurrent();
     const parts = stripParts();
+    // Pictures not drawn yet (opened right away): drawn now, so no row is blank.
+    for (const p of parts) {
+      const r = partCache.get(p.id);
+      if (p.id !== rec.id && !snaps.has(p.id) && r?.analysis) snapPart(r);
+    }
     const lenOf = (p: RecordingMeta): number => (p.trim ? p.trim.end - p.trim.start : p.durationSec);
     const s = settings();
     const total = parts.reduce((t, p) => t + lenOf(p), 0);
     const facts = s ? `${s.key?.name ?? ''} · ${Math.round(s.bpm)} · ${fmt(total)}` : '';
     const seg = (p: RecordingMeta, i: number): string =>
-      `<button class="m-map-seg${p.id === rec.id ? ' cur' : ''}" data-i="${i}" style="flex:${Math.max(0.6, lenOf(p)).toFixed(2)};filter:hue-rotate(${turnOf(labelOf(p))}deg)"><span>${labelOf(p) ?? 'Verse'}</span></button>`;
+      `<button class="m-map-seg${p.id === rec.id ? ' cur' : ''}" data-i="${i}" data-id="${p.id}" style="flex:${Math.max(0.6, lenOf(p)).toFixed(2)};filter:hue-rotate(${turnOf(labelOf(p))}deg)"><span>${labelOf(p) ?? 'Verse'}</span></button>`;
     songBody.innerHTML = `
       <div class="m-sheet-title"><b></b><span>${facts}</span></div>
       <div class="m-map">${parts.map(seg).join('')}</div>
@@ -2771,6 +2802,7 @@ export function mountMobile(root: HTMLElement): void {
 
   async function openSong(): Promise<void> {
     if (!current) return;
+    if (stripParts().length < 2) return glideTo(lastSlot());
     await loadSong();
     drawSong();
     songSheet.hidden = false;
@@ -2912,18 +2944,29 @@ export function mountMobile(root: HTMLElement): void {
   }
 
   /** While the song plays: the part you hear is lit. */
-  function lightPart(): void {
-    const mix = songMix;
-    if (!songPlaying || !mix || songSheet.hidden) {
+  let lighting = false;
+  let litId = '';
+  /** Light the part you hear; false when the song isn't playing (or the sheet is shut). */
+  function paintLit(force: boolean): boolean {
+    if (!songPlaying || !songMix || songSheet.hidden) {
+      litId = '';
       songBody.querySelectorAll('.m-sect.now, .m-map-seg.now').forEach((r) => r.classList.remove('now'));
-      return;
+      return false;
     }
-    const t = player.heardPosition;
-    let at = 0;
-    mix.starts.forEach((s, i) => (t >= s ? (at = i) : undefined));
-    songBody.querySelectorAll<HTMLElement>('.m-sect').forEach((r, i) => r.classList.toggle('now', i === at));
-    songBody.querySelectorAll<HTMLElement>('.m-map-seg').forEach((r, i) => r.classList.toggle('now', i === at));
-    requestAnimationFrame(lightPart);
+    const id = songPartAt(player.heardPosition)?.id ?? '';
+    if (id === litId && !force) return true;
+    litId = id;
+    songBody.querySelectorAll<HTMLElement>('.m-sect, .m-map-seg').forEach((r) => r.classList.toggle('now', r.dataset.id === id));
+    return true;
+  }
+  function lightPart(): void {
+    if (!paintLit(true) || lighting) return;
+    lighting = true;
+    const frame = (): void => {
+      if (paintLit(false)) requestAnimationFrame(frame);
+      else lighting = false;
+    };
+    requestAnimationFrame(frame);
   }
 
   // ---------- parts side by side ----------
@@ -2938,6 +2981,13 @@ export function mountMobile(root: HTMLElement): void {
   const pagerEl = $<HTMLDivElement>('m-pager');
   /** Set while the page borrows itself to work out another part (a picture, the song mix). */
   let borrowing = false;
+
+  /** A part that just came into the song settles in, so you see where it went. */
+  function land(): void {
+    melodyWrap.classList.remove('land');
+    void melodyWrap.offsetWidth;
+    melodyWrap.classList.add('land');
+  }
 
   /** A take: kept, or loaded (and then kept). */
   async function getTake(id: string): Promise<StoredRecording | null> {
@@ -3047,7 +3097,8 @@ export function mountMobile(root: HTMLElement): void {
   function plusCard(at: 'start' | 'end'): HTMLElement {
     const el = document.createElement('div');
     el.className = `m-card m-card-plus ${at}`;
-    el.innerHTML = `<button class="m-plus-go" data-new>${ICON.mic}<span>New part</span></button><button class="m-plus-go" data-add>${ICON.parts}<span>Add a part</span></button>`;
+    const label = (at === 'start' ? 'Intro' : newPartLabel(stripParts().length)).toLowerCase();
+    el.innerHTML = `<button class="m-plus-go" data-new>${ICON.mic}<span>Sing ${/^[aeiou]/.test(label) ? 'an' : 'a'} ${label}</span></button><button class="m-plus-go" data-add>${ICON.parts}<span>Copy a part</span></button>`;
     el.querySelector('[data-new]')?.addEventListener('click', () => void recordPart(at));
     el.querySelector('[data-add]')?.addEventListener('click', () => void openAddPart(at));
     return el;
@@ -3105,7 +3156,8 @@ export function mountMobile(root: HTMLElement): void {
     deckTrack.querySelectorAll<HTMLElement>('.m-card').forEach((el) => {
       const k = el.classList.contains('start') ? 0 : el.classList.contains('end') ? parts.length + 1 : slotOf(el.dataset.id ?? '');
       el.style.left = `${k * step}px`;
-      const p = parts[k - 1];
+      // A (+) wears the colours of the part next to it, like the buttons around it there.
+      const p = parts[Math.max(0, Math.min(parts.length - 1, k - 1))];
       el.style.filter = p ? `hue-rotate(${turnOf(labelOf(p))}deg)` : '';
       el.classList.toggle('live', el.dataset.id === current?.id);
     });
@@ -3130,20 +3182,27 @@ export function mountMobile(root: HTMLElement): void {
     const f = pos - lo;
     const a = rotAt(lo);
     const d = ((rotAt(lo + 1) - a + 540) % 360) - 180; // the short way round the wheel
-    document.documentElement.style.setProperty('--part-rot', `${(a + d * f).toFixed(1)}deg`);
+    turnTo(a + d * f);
     const out = Math.max(0, 1 - pos, pos - n); // how far into a (+)
     const o = Math.max(0, 1 - out * 2.2);
     deckUi.style.opacity = o.toFixed(2);
     deckUi.classList.toggle('away', o < 0.3);
   }
-  /** The part in the middle becomes the one you work on (not while the song plays: then it's the one you hear). */
+  /**
+   * Move the strip. While it moves everything in it is a picture (cheap); the part in the middle
+   * becomes the one you work on when the strip comes to rest (see settle). Not while the song plays:
+   * then it's the one you hear.
+   */
   function setPos(p: number): void {
     pos = p;
     paintPos();
-    if (songPlaying || !current) return;
+    drawPager();
+  }
+  /** The strip came to rest: the part in the middle is the one you work on. */
+  function settle(): void {
+    if (songPlaying || !current || sw || glide !== null) return;
     const parts = stripParts();
-    const k = Math.max(1, Math.min(parts.length, Math.round(pos)));
-    const part = parts[k - 1];
+    const part = parts[partAt(pos, parts.length)];
     if (part && part.id !== current.id) switchTo(part.id);
   }
   /** Make a part the one worked on: right away when it's loaded (it normally is). */
@@ -3179,8 +3238,15 @@ export function mountMobile(root: HTMLElement): void {
       const k = Math.min(1, (now - t0) / ms);
       setPos(from + (target - from) * (1 - Math.pow(1 - k, 3)));
       glide = k < 1 ? requestAnimationFrame(f) : null;
+      if (k >= 1) settle();
     };
     glide = requestAnimationFrame(f);
+  }
+  /** Let go: a hair off a part it settles onto it, partway onto a (+) it goes onto it or back; between two parts it stays. */
+  function comeToRest(ms: number): void {
+    const to = restAt(pos, stripParts().length);
+    if (Math.abs(to - pos) > 1e-3) glideTo(to, ms);
+    else settle();
   }
   function fling(v: number): void {
     stopGlide();
@@ -3196,22 +3262,25 @@ export function mountMobile(root: HTMLElement): void {
       if (Math.abs(v) > 0.0002) glide = requestAnimationFrame(f);
       else {
         glide = null;
-        // Resting a hair off a part: it settles onto it. Anywhere else it stays where you left it.
-        const r = Math.round(pos);
-        if (Math.abs(pos - r) < 0.08) glideTo(r, 160);
+        comeToRest(160);
       }
     };
     glide = requestAnimationFrame(f);
   }
 
+  let pagerKey = '';
   function drawPager(): void {
     if (borrowing) return;
     const parts = stripParts();
+    const mid = songPlaying ? parts.findIndex((p) => p.id === current?.id) : partAt(pos, parts.length);
+    const key = `${mid}|${parts.map((p) => labelOf(p) ?? '').join()}`;
+    if (key === pagerKey) return;
+    pagerKey = key;
     pagerEl.innerHTML =
       parts.length > 1
         ? parts
             .map((p, i) => {
-              const here = p.id === current?.id;
+              const here = i === mid;
               const label = labelOf(p) ?? 'Verse';
               return `<button class="m-dot${here ? ' cur' : ''}" data-i="${i}" aria-label="${label}">${here ? label : ''}</button>`;
             })
@@ -3273,12 +3342,8 @@ export function mountMobile(root: HTMLElement): void {
     const h = s.hist.filter((x) => e.timeStamp - x.t < 100);
     const v = h.length > 1 ? -(h[h.length - 1].x - h[0].x) / Math.max(1, h[h.length - 1].t - h[0].t) / stepPx() : 0;
     const max = lastSlot();
-    if (pos < 0 || pos > max) glideTo(Math.max(0, Math.min(max, pos)), 260);
-    else if (Math.abs(v) > 0.0004) fling(v);
-    else {
-      const r = Math.round(pos);
-      if (Math.abs(pos - r) < 0.08) glideTo(r, 160);
-    }
+    if (pos >= 0 && pos <= max && Math.abs(v) > 0.0004) fling(v);
+    else comeToRest(260);
     queueSnaps();
   };
   deck.addEventListener('pointerup', swipeEnd);
@@ -3373,6 +3438,7 @@ export function mountMobile(root: HTMLElement): void {
     songMix = null;
     closeSheet(songSheet);
     await open(copy.id, false);
+    land();
     snaps.delete(copy.id);
     queueSnaps();
   }

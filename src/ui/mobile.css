@@ -2019,6 +2019,9 @@ body {
   position: relative;
   overflow: hidden;
 }
+.m-part-act[data-mp3] {
+  background: var(--surface-2);
+}
 .m-part-act[data-play] {
   background: var(--play, var(--fg));
   color: var(--bg);
@@ -2129,11 +2132,31 @@ body {
   height: 100%;
   display: block;
 }
+/* A part that just came into the song settles in. */
+.m-deck-track > .m-melody-wrap.land {
+  animation: m-land 360ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes m-land {
+  from {
+    opacity: 0.2;
+    transform: translateY(14px) scale(0.97);
+  }
+}
+/* The record screen for a new part: the song's name, a tap goes back to it. */
+.m-title.back {
+  cursor: pointer;
+  color: var(--muted);
+}
+.m:has(.m-title.back) .m-room {
+  display: none;
+}
 /* The part you work on is the live melody: its picture steps aside. */
 .m-card.live {
   visibility: hidden;
 }
 .m-card-plus {
+  background: transparent;
+  border: 1.5px dashed color-mix(in srgb, var(--fg) 16%, transparent);
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -2182,12 +2205,8 @@ body {
   bottom: 60px;
   pointer-events: none;
 }
-/* Each kind of part has its own colours; the buttons around blend between them as you go. */
-.m-top,
-.m-controls,
-.m-deck-ui {
-  filter: hue-rotate(var(--part-rot, 0deg));
-}
+/* Each kind of part has its own colours; the top bar, the round buttons and the part's buttons
+   blend between them as you go (turnTo in mobile.ts sets their filter). */
 
 /* The overview: the song as a strip of colours, then each part with its picture. */
 .m-map {

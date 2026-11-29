@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { groupSongs, ideaCount, joinParts, moveItem, newPartLabel, nextLabel, partsOf } from '../src/song';
+import { groupSongs, ideaCount, joinParts, moveItem, newPartLabel, nextLabel, partsOf, partAt, restAt } from '../src/song';
 
 const take = (id: string, createdAt: number, song?: string, order?: number) => ({ id, createdAt, song, order });
 
@@ -42,5 +42,24 @@ describe('song parts', () => {
     expect(d[4]).toBeCloseTo(3);
     expect(d[5]).toBeCloseTo(2.5);
     expect(d.slice(6)).toEqual([2, 2, 2, 2, 2, 2]);
+  });
+
+  it('rests between parts where it was left, never partway onto a (+) end', () => {
+    expect(restAt(1.5, 3)).toBe(1.5);
+    expect(restAt(2.04, 3)).toBe(2);
+    expect(restAt(1.96, 3)).toBe(2);
+    expect(restAt(0.4, 3)).toBe(0);
+    expect(restAt(0.6, 3)).toBe(1);
+    expect(restAt(3.3, 3)).toBe(3);
+    expect(restAt(3.7, 3)).toBe(4);
+    expect(restAt(-0.3, 3)).toBe(0);
+    expect(restAt(9, 3)).toBe(4);
+  });
+
+  it('knows which part is in the middle', () => {
+    expect(partAt(0, 3)).toBe(0);
+    expect(partAt(1.4, 3)).toBe(0);
+    expect(partAt(1.6, 3)).toBe(1);
+    expect(partAt(4, 3)).toBe(2);
   });
 });
