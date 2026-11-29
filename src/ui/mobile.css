@@ -1055,10 +1055,11 @@ button {
    Type     --serif (Fraunces): the brand and anything that talks to you: titles, hints, vibe
                     words, take names, "ready". Italic for the gentle bits ("your life").
             system-ui: numbers, chord names, small control labels.
-   Colour   The vibe's colours stay in charge. On top: warm light from above and a fine dust
-            grain.
+   Colour   The vibe's colours stay in charge. Behind it all: a slow dream of soft lights in
+            the vibe's colours under a fine film grain (src/ui/backdrop.ts).
    Depth    Soft, low shadows (--soft). Rounded corners. No hard edges, no tilts, no pixels.
-   Motion   Slow and small: fades, gentle rises. Nothing loops but the record button's slow breath while it waits.
+   Motion   Slow and small: fades, gentle rises. The backdrop drifts, blooms under a finger and
+            breathes on the beat; the record button breathes while it waits. Nothing else loops.
    ===================================================================================== */
 :root {
   --serif: 'Fraunces', Georgia, 'Times New Roman', serif;
@@ -1772,21 +1773,47 @@ button:active {
   }
 }
 
-/* Grain lives only on the page behind everything: buttons, panels and the melody stay clean.
-   (It used to be one film over the whole screen.) */
+/* The backdrop (src/ui/backdrop.ts): soft lights drawn small and blown up, and a film grain at
+   the screen's own pixels that flickers like a projector. Behind everything; buttons, panels and
+   the melody stay clean. */
 body::after {
   display: none;
 }
+/* The page colour is the root's alone: a body background would paint over the layers below. */
 body {
-  background-image:
-    var(--grain),
-    radial-gradient(110% 60% at 50% 0%, rgba(222, 168, 84, 0.12), transparent 72%),
-    radial-gradient(90% 50% at 85% 100%, rgba(190, 132, 58, 0.07), transparent 70%);
+  background: transparent;
+}
+.bd-light {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: -2;
+  pointer-events: none;
+}
+.bd-grain {
+  position: fixed;
+  inset: -64px;
+  z-index: -1;
+  pointer-events: none;
+  opacity: 0.9;
+  animation: bd-flicker 0.9s steps(1) infinite;
+}
+@keyframes bd-flicker {
+  0% { transform: translate(0, 0); }
+  17% { transform: translate(-23px, 11px); }
+  33% { transform: translate(17px, -29px); }
+  50% { transform: translate(-41px, -7px); }
+  67% { transform: translate(9px, 31px); }
+  83% { transform: translate(37px, -17px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bd-grain {
+    animation: none;
+  }
 }
 .intro {
-  background:
-    var(--grain),
-    radial-gradient(90% 60% at 50% 40%, #2a2118, #120e0a 75%);
+  background: radial-gradient(90% 60% at 50% 40%, rgba(42, 33, 24, 0.35), rgba(18, 14, 10, 0.8) 75%);
 }
 @media (min-resolution: 2dppx) {
   :root {

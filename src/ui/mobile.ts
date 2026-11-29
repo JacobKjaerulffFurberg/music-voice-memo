@@ -24,6 +24,7 @@ import { velocityOf } from '../analysis/velocity';
 import { beatPulse, buzzLevel, setBuzzLevel } from '../haptics';
 import { appendDraft, clearDraft, deleteRecording, listRecordings, loadRecording, patchMeta, saveRecording as storeRecording, takeDraft, type RecordingMeta } from '../storage/db';
 import { nudge, partEnergy, withJoins } from '../music/sections';
+import { mountBackdrop } from './backdrop';
 import { groupSongs, ideaCount, joinParts, newPartLabel, nextLabel, partAt, partsOf, restAt, songOf } from '../song';
 import { Player, type PlayOptions } from './player';
 import { hardTune, tuneVoice } from '../music/tune';
@@ -216,6 +217,24 @@ function moved(n: Note, map: (t: number) => number): Note {
 
 export function mountMobile(root: HTMLElement): void {
   root.innerHTML = TEMPLATE;
+  // The dream behind everything: it breathes on the beat of whatever is heard (the count-in and the
+  // take while recording, the music while it plays).
+  const backdrop = mountBackdrop(() => {
+    try {
+      if (pulse && clickCtx && (countIn.length || view === 'recording')) {
+        const p = (clickCtx.currentTime - heardLag() - pulse.t0) / pulse.beat;
+        return p - Math.floor(p);
+      }
+      if (!player.playing) return null;
+      const s = settings();
+      if (!s) return null;
+      const p = (player.heardPosition - (songPlaying ? 0 : s.firstBeatMs / 1000)) / (60 / s.bpm);
+      return p - Math.floor(p);
+    } catch {
+      return null; // not set up yet
+    }
+  });
+  root.addEventListener('pointerdown', (e) => backdrop.touch(e.clientX, e.clientY), { passive: true });
   // The app is the phone page only: no desktop editor to open.
   if (isNativeApp()) root.querySelector('.m-daw')?.remove();
   const $ = <T extends HTMLElement>(id: string): T => root.querySelector<T>(`#${id}`) as T;
@@ -370,6 +389,7 @@ export function mountMobile(root: HTMLElement): void {
       // Private mode: just not remembered.
     }
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', getComputedStyle(rootEl).getPropertyValue('--bg').trim());
+    backdrop.recolor();
     vibesEl.querySelectorAll<HTMLElement>('.m-vibe').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.vibe === id)));
   }
   try {
