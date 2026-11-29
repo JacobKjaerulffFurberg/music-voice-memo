@@ -2140,9 +2140,6 @@ body {
     opacity: 0;
   }
 }
-.m-melody {
-  transition: transform 220ms ease;
-}
 /* Play while the song is being put together. */
 .m-play.mixing {
   animation: m-mixing 900ms ease-in-out infinite;
@@ -2166,4 +2163,59 @@ body {
 /* Pages slide inside the melody, not over the rest of the screen. */
 .m-melody-wrap {
   overflow: hidden;
+}
+
+/* The deck: the part on screen, and the ones either side peeking in at the edges. */
+.m-deck {
+  position: relative;
+  flex: 1;
+  min-height: 180px;
+  display: flex;
+  margin: 0 -16px;
+  padding: 0 26px;
+  overflow: hidden;
+}
+.m-deck-track {
+  position: relative;
+  flex: 1;
+  display: flex;
+  will-change: transform;
+}
+.m-deck-track > .m-melody-wrap {
+  flex: 1;
+}
+.m-peek {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 100%;
+  border-radius: 22px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.m-peek.prev {
+  right: calc(100% + 8px);
+}
+.m-peek.next {
+  left: calc(100% + 8px);
+}
+.m-peek canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+/* (+) waiting past the last part. */
+.m-peek.plus canvas {
+  display: none;
+}
+.m-peek.plus::after {
+  content: '+';
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 18px;
+  text-align: center;
+  transform: translateY(-50%);
+  font-size: 22px;
+  color: var(--muted);
 }

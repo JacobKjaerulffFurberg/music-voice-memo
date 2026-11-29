@@ -86,6 +86,8 @@ const TEMPLATE = `
   </section>
 
   <section class="m-result" id="m-result" hidden>
+    <div class="m-deck" id="m-deck"><div class="m-deck-track" id="m-deck-track">
+    <div class="m-peek prev" id="m-peek-prev" hidden><canvas></canvas></div>
     <div class="m-melody-wrap">
       <canvas class="m-melody" id="m-melody"></canvas>
       <button class="m-tune" id="m-tune" aria-label="Auto-tune">${ICON.tune}<span class="m-pips" id="m-tune-pips"></span></button>
@@ -99,6 +101,8 @@ const TEMPLATE = `
       </div>
       <div class="m-toast" id="m-toast" aria-live="polite"></div>
     </div>
+    <div class="m-peek next" id="m-peek-next" hidden><canvas></canvas></div>
+    </div></div>
     <div class="m-track" id="m-vibes">${VIBES.map((v) => `<button class="m-vibe" data-vibe="${v.id}" aria-pressed="false"><i></i>${v.label}</button>`).join('')}</div>
     <div class="m-controls">
       <button class="m-side rec" id="m-new" aria-label="Record a new idea"><span></span></button>
@@ -249,6 +253,12 @@ export function mountMobile(root: HTMLElement): void {
   let current: StoredRecording | null = null;
   /** The parts of the song the open take belongs to, in order (just the take when it stands alone). */
   let songParts: RecordingMeta[] = [];
+  /** Takes already loaded (the song's parts are loaded ahead, so moving between them is instant). */
+  const partCache = new Map<string, StoredRecording>();
+  /** A picture of each part's melody, for peeking at the parts either side. */
+  const snaps = new Map<string, HTMLCanvasElement>();
+  /** While a picture is taken: no playhead in it. */
+  let snapping = false;
   /** The whole song, rendered (kept until a part changes), and whether it is what's playing. */
   let songMix: { key: string; buf: AudioBuffer; starts: number[]; parts: { id: string; start: number; from: number }[] } | null = null;
   /** On the (+) page after the last part: record a new part or add an idea. */
@@ -1067,8 +1077,33 @@ export function mountMobile(root: HTMLElement): void {
   $<HTMLButtonElement>('m-enhance').addEventListener('click', () => void analyze('high'));
 
   // ---------- result ----------
-  let lofi: { src: StoredRecording['analysis']; key: string; samples: Float32Array; analysis: NonNullable<StoredRecording['analysis']>; map: (t: number) => number } | null = null;
+  type Tuned = { key: string; from: Float32Array; samples: Float32Array };
+  type LofiMemo = { src: StoredRecording['analysis']; key: string; samples: Float32Array; analysis: NonNullable<StoredRecording['analysis']>; map: (t: number) => number };
+  type TrimMemo = { src: NonNullable<StoredRecording['analysis']>; samples: Float32Array; edited?: Note[]; key: string; part: Pick<StoredRecording, 'samples' | 'analysis' | 'editedNotes'> };
+  let tuned: Tuned | null = null;
+  let lofi: LofiMemo | null = null;
   let lofiEdited: { from: Note[]; to: Note[] } | null = null;
+  /**
+   * The derived audio (drums grid, trim, auto-tune) is worked out for one take at a time. Moving
+   * between the parts of a song would work it all out again: each take keeps its own here.
+   */
+  type Derived = { lofi: LofiMemo | null; lofiEdited: { from: Note[]; to: Note[] } | null; trimMemo: TrimMemo | null; tuned: Tuned | null };
+  const derived = new Map<string, Derived>();
+  let derivedOwner = '';
+  function ensureDerived(id: string): void {
+    if (id === derivedOwner) return;
+    if (derivedOwner) {
+      derived.delete(derivedOwner);
+      derived.set(derivedOwner, { lofi, lofiEdited, trimMemo, tuned });
+      while (derived.size > 8) derived.delete(derived.keys().next().value as string);
+    }
+    const d = derived.get(id);
+    lofi = d?.lofi ?? null;
+    lofiEdited = d?.lofiEdited ?? null;
+    trimMemo = d?.trimMemo ?? null;
+    tuned = d?.tuned ?? null;
+    derivedOwner = id;
+  }
   /** Chords the wand just changed, and when: they light up for a moment. */
   let wandLit = new Set<number>();
   let wandAt = -1e9;
@@ -1081,8 +1116,9 @@ export function mountMobile(root: HTMLElement): void {
   // ---------- trim ----------
   // A take can be trimmed at either end (the fumbling before, the "ok that's it" after). The trimmed
   // view is silent outside and has no notes there, so chords, loop, drums and export all follow it.
-  let trimMemo: { src: NonNullable<StoredRecording['analysis']>; samples: Float32Array; edited?: Note[]; key: string; part: Pick<StoredRecording, 'samples' | 'analysis' | 'editedNotes'> } | null = null;
+  let trimMemo: TrimMemo | null = null;
   function trimmedView(rec: StoredRecording): StoredRecording {
+    ensureDerived(rec.id);
     const tr = rec.trim;
     const a = rec.analysis;
     if (!tr || !a) return rec;
@@ -1134,6 +1170,7 @@ export function mountMobile(root: HTMLElement): void {
   function take(): StoredRecording | null {
     const rec0 = current;
     if (!rec0 || !rec0.analysis) return rec0;
+    ensureDerived(rec0.id);
     const rec = trimmedView(rec0);
     if (!drumsOn(rec) || !rec.analysis) return rec;
     const s0 = effectiveSettings(rec.analysis, rec.overrides);
@@ -1246,6 +1283,7 @@ export function mountMobile(root: HTMLElement): void {
     partsN.hidden = !inSong;
     partsN.textContent = String(songParts.length);
     drawPager();
+    fillPeeks();
     title.classList.add('can');
     const [tonic, mode] = s.key ? [s.key.name.split(' ')[0], s.key.name.split(' ')[1] ?? ''] : ['—', 'key'];
     $<HTMLElement>('m-key').textContent = tonic;
@@ -1385,7 +1423,7 @@ export function mountMobile(root: HTMLElement): void {
         // A song has one name: every part takes it.
         for (const p of songParts) {
           p.name = name;
-          if (p.id !== rec.id) void patchMeta(p.id, { name }).catch(() => undefined);
+          if (p.id !== rec.id) void patchPart(p.id, { name }).catch(() => undefined);
         }
       }
       if (current === rec) render();
@@ -2237,7 +2275,11 @@ export function mountMobile(root: HTMLElement): void {
     drag = null;
     draw();
   });
-  new ResizeObserver(() => draw()).observe(canvas);
+  new ResizeObserver(() => {
+    draw();
+    snaps.clear();
+    queueSnaps();
+  }).observe(canvas);
 
   // ---------- playback ----------
   function setCue(t: number): void {
@@ -2250,8 +2292,8 @@ export function mountMobile(root: HTMLElement): void {
   }
 
   /** The voice as it is heard: the take, or auto-tuned at its level (worked out once, then kept). */
-  let tuned: { key: string; from: Float32Array; samples: Float32Array } | null = null;
   function voiceOf(rec: StoredRecording, s: Settings): Float32Array {
+    ensureDerived(rec.id);
     const level = tuneOf(current);
     if (!level || shown.length === 0) return rec.samples;
     const key = `${level}|${s.tuningCents}|${shown.map((n) => `${n.start.toFixed(3)},${n.duration.toFixed(3)},${n.midi},${n.hz.toFixed(2)}`).join(';')}`;
@@ -2419,7 +2461,7 @@ export function mountMobile(root: HTMLElement): void {
 
   /** Where the music you hear is, in the open take's time. While the song plays: -1 when it's in another part. */
   function heardAt(): number {
-    if (!player.playing) return -1;
+    if (!player.playing || snapping) return -1;
     const t = player.heardPosition;
     if (!songPlaying || !songMix) return t;
     const q = songPartAt(t);
@@ -2478,7 +2520,8 @@ export function mountMobile(root: HTMLElement): void {
       if (q && q.id !== current?.id) {
         const at = songParts.findIndex((x) => x.id === q.id);
         const here = songParts.findIndex((x) => x.id === current?.id);
-        void goPart(q.id, at >= here ? 1 : -1);
+        if (Math.abs(at - here) === 1) void turn(at > here ? 1 : -1);
+        else void goPart(q.id, at >= here ? 1 : -1);
       }
     }
     const p = heardAt();
@@ -2527,6 +2570,7 @@ export function mountMobile(root: HTMLElement): void {
     if (current !== rec) return;
     songParts = partsOf(all, songOf(rec));
     if (view === 'result') render();
+    void preloadSong();
   }
 
   /** Save the song bookkeeping (which song, label, order) without it becoming an undo step. */
@@ -2579,7 +2623,7 @@ export function mountMobile(root: HTMLElement): void {
       if (current && p.id === current.id) {
         current.order = i;
         void quietSave(current);
-      } else void patchMeta(p.id, { order: i }).catch(() => undefined);
+      } else void patchPart(p.id, { order: i }).catch(() => undefined);
     });
   }
 
@@ -2624,7 +2668,7 @@ export function mountMobile(root: HTMLElement): void {
           rec.part = l;
           void quietSave(rec);
           render();
-        } else void patchMeta(p.id, { part: l }).catch(() => undefined);
+        } else void patchPart(p.id, { part: l }).catch(() => undefined);
       });
       main.addEventListener('click', () => {
         if (dx < -8) return;
@@ -2734,11 +2778,12 @@ export function mountMobile(root: HTMLElement): void {
   async function mixSong(progress: (f: number) => void): Promise<NonNullable<typeof songMix> | null> {
     const home = current;
     if (!home || songParts.length < 2) return null;
-    const recs = (await Promise.all(songParts.map((m) => (m.id === home.id ? home : loadRecording(m.id))))).filter((r): r is StoredRecording => !!r?.analysis);
+    const recs = (await Promise.all(songParts.map((m) => (m.id === home.id ? home : getTake(m.id))))).filter((r): r is StoredRecording => !!r?.analysis);
     const key = recs.map((r) => `${r.id}${snapOf(r).data}`).join('|');
     if (songMix?.key === key) return songMix;
     const keepCue = cue;
     const jobs: { id: string; p: NonNullable<ReturnType<typeof playOptions>>; len: number; from: number }[] = [];
+    borrowing = true;
     try {
       for (const r of recs) {
         current = r;
@@ -2750,6 +2795,7 @@ export function mountMobile(root: HTMLElement): void {
     } finally {
       current = home;
       cue = keepCue;
+      borrowing = false;
       render();
     }
     if (!jobs.length) return null;
@@ -2818,14 +2864,138 @@ export function mountMobile(root: HTMLElement): void {
   }
 
   // ---------- parts side by side ----------
-  // The parts lie left to right like pages: swipe the melody sideways to the next or the one before,
-  // and past the last one there is (+): a new part, or an idea you already have. The dots along the
-  // bottom of the melody show where you are; Play runs the song from here and the pages follow it.
+  // The parts lie left to right like cards, the ones either side peeking in at the edges: drag the
+  // melody sideways and the next one comes with your finger. Past the last one there is (+): a new
+  // part, or an idea you already have. The dots along the bottom show where you are; Play runs the
+  // song from here and the cards follow it.
   const melodyWrap = canvas.parentElement as HTMLElement;
+  const deckTrack = $<HTMLDivElement>('m-deck-track');
+  const peekPrev = $<HTMLDivElement>('m-peek-prev');
+  const peekNext = $<HTMLDivElement>('m-peek-next');
   const pagerEl = $<HTMLDivElement>('m-pager');
   const plusEl = $<HTMLDivElement>('m-plus');
+  /** Set while the page borrows itself to work out another part (a picture, the song mix). */
+  let borrowing = false;
+
+  /** A take: kept, or loaded (and then kept). */
+  async function getTake(id: string): Promise<StoredRecording | null> {
+    const hit = partCache.get(id);
+    if (hit) return hit;
+    const r = await loadRecording(id);
+    if (r) partCache.set(id, r);
+    return r;
+  }
+
+  /** Change a few fields of a take that isn't open, in storage and in the copy kept here. */
+  function patchPart(id: string, patch: Partial<RecordingMeta>): Promise<void> {
+    const kept = partCache.get(id);
+    if (kept && kept !== current) Object.assign(kept, patch);
+    snaps.delete(id);
+    return patchMeta(id, patch);
+  }
+
+  /** Load every part of the song ahead, then draw their pictures. */
+  async function preloadSong(): Promise<void> {
+    for (const p of songParts) await getTake(p.id);
+    queueSnaps();
+  }
+
+  /** A copy of what the melody shows now (no playhead). */
+  function copyCanvas(): HTMLCanvasElement {
+    const c = document.createElement('canvas');
+    c.width = canvas.width;
+    c.height = canvas.height;
+    c.getContext('2d')?.drawImage(canvas, 0, 0);
+    return c;
+  }
+  /** Keep a picture of the part on screen (before leaving it). */
+  function snapCurrent(): void {
+    if (!current?.analysis || view !== 'result' || !canvas.width) return;
+    snapping = true;
+    try {
+      draw();
+      snaps.set(current.id, copyCanvas());
+    } finally {
+      snapping = false;
+    }
+    draw();
+  }
+  /** Draw another part into the melody for a moment and keep the picture. */
+  function snapPart(rec: StoredRecording): void {
+    const home = current;
+    if (!home || !rec.analysis || view !== 'result' || !canvas.width) return;
+    const keepCue = cue;
+    borrowing = true;
+    snapping = true;
+    try {
+      current = rec;
+      render();
+      snaps.set(rec.id, copyCanvas());
+    } finally {
+      current = home;
+      cue = keepCue;
+      snapping = false;
+      borrowing = false;
+      render();
+    }
+  }
+  /** Pictures of the parts not drawn yet, one at a time when the finger is off the screen: the neighbours first. */
+  let snapTimer: ReturnType<typeof setTimeout> | null = null;
+  function queueSnaps(): void {
+    if (snapTimer) return;
+    snapTimer = setTimeout(() => {
+      snapTimer = null;
+      if (view !== 'result' || !current) return;
+      if (sw || drag || trimDrag || mixing) return queueSnaps();
+      const at = songParts.findIndex((p) => p.id === current?.id);
+      const order = [...songParts].sort((a, b) => Math.abs(songParts.indexOf(a) - at) - Math.abs(songParts.indexOf(b) - at));
+      const todo = order.find((p) => p.id !== current?.id && !snaps.has(p.id) && partCache.get(p.id)?.analysis);
+      if (!todo) return;
+      snapPart(partCache.get(todo.id)!);
+      fillPeeks();
+      queueSnaps();
+    }, 120);
+  }
+
+  type Side = { kind: 'part'; id: string } | { kind: 'plus' } | { kind: 'here' } | null;
+  /** What lies either side of what's on screen. */
+  function sides(): { prev: Side; next: Side } {
+    if (onPlus) return { prev: { kind: 'here' }, next: null };
+    const at = songParts.findIndex((p) => p.id === current?.id);
+    const prev: Side = at > 0 ? { kind: 'part', id: songParts[at - 1].id } : null;
+    const next: Side = at >= 0 && at < songParts.length - 1 ? { kind: 'part', id: songParts[at + 1].id } : { kind: 'plus' };
+    return { prev, next };
+  }
+  function fillPeek(el: HTMLElement, side: Side): void {
+    el.hidden = !side;
+    if (!side) return;
+    el.classList.toggle('plus', side.kind === 'plus');
+    const c = el.querySelector('canvas');
+    if (!c) return;
+    const pic = side.kind === 'part' ? snaps.get(side.id) : side.kind === 'here' ? (current ? snaps.get(current.id) : undefined) : undefined;
+    const ctx = c.getContext('2d');
+    if (!pic) {
+      c.width = 1;
+      c.height = 1;
+      ctx?.clearRect(0, 0, 1, 1);
+      return;
+    }
+    if (c.width !== pic.width || c.height !== pic.height) {
+      c.width = pic.width;
+      c.height = pic.height;
+    }
+    ctx?.clearRect(0, 0, c.width, c.height);
+    ctx?.drawImage(pic, 0, 0);
+  }
+  function fillPeeks(): void {
+    if (borrowing) return;
+    const { prev, next } = sides();
+    fillPeek(peekPrev, prev);
+    fillPeek(peekNext, next);
+  }
 
   function drawPager(): void {
+    if (borrowing) return;
     const parts = songParts.length > 1 ? songParts : [];
     const dots = parts.map((p, i) => {
       const here = !onPlus && p.id === current?.id;
@@ -2837,14 +3007,17 @@ export function mountMobile(root: HTMLElement): void {
   pagerEl.addEventListener('click', (e) => {
     const b = (e.target as HTMLElement).closest<HTMLElement>('.m-dot');
     if (!b) return;
-    if (b.dataset.plus !== undefined) return void showPlus(true);
-    const p = songParts[Number(b.dataset.i)];
-    if (!p) return;
-    if (onPlus) return void (p.id === current?.id ? showPlus(false) : goPart(p.id, -1));
-    if (p.id !== current?.id) void goPart(p.id, songParts.indexOf(p) > songParts.findIndex((x) => x.id === current?.id) ? 1 : -1);
+    const at = onPlus ? songParts.length : songParts.findIndex((x) => x.id === current?.id);
+    const to = b.dataset.plus !== undefined ? songParts.length : Number(b.dataset.i);
+    if (to === at || Number.isNaN(to)) return;
+    if (Math.abs(to - at) === 1) return void turn(to > at ? 1 : -1);
+    if (to === songParts.length) return showPlus(true);
+    void goPart(songParts[to].id, to > at ? 1 : -1);
   });
+  peekPrev.addEventListener('click', () => void turn(-1));
+  peekNext.addEventListener('click', () => void turn(1));
 
-  /** The page slides in from the side it came from. */
+  /** A far jump: the new card fades in from its side. */
   function slideIn(dir: number): void {
     melodyWrap.classList.remove('m-in-l', 'm-in-r');
     void melodyWrap.offsetWidth;
@@ -2853,43 +3026,62 @@ export function mountMobile(root: HTMLElement): void {
 
   function showPlus(on: boolean): void {
     if (onPlus === on) return;
+    if (on) snapCurrent();
     onPlus = on;
     plusEl.hidden = !on;
-    slideIn(on ? 1 : -1);
     drawPager();
+    fillPeeks();
   }
 
-  async function goPart(id: string, dir: number): Promise<void> {
+  async function goPart(id: string, dir: number, animate = true): Promise<void> {
     if (switching) return;
     switching = true;
     try {
       await open(id, false, songPlaying);
-      slideIn(dir);
+      if (animate) slideIn(dir);
     } finally {
       switching = false;
     }
   }
 
-  function stepPart(dir: number): void {
-    const at = songParts.findIndex((p) => p.id === current?.id);
-    const last = Math.max(0, songParts.length - 1);
-    if (dir > 0) {
-      if (onPlus) return void slideIn(-1); // nothing further: a little bounce
-      if (at >= 0 && at < last) void goPart(songParts[at + 1].id, 1);
-      else showPlus(true);
-    } else {
-      if (onPlus) return showPlus(false);
-      if (at > 0) void goPart(songParts[at - 1].id, -1);
-      else slideIn(1);
-    }
+  /** How far one card is from the next. */
+  const step = (): number => deckTrack.getBoundingClientRect().width + 8;
+  function setTrack(x: number, ms = 0): void {
+    deckTrack.style.transition = ms ? `transform ${ms}ms cubic-bezier(0.2, 0.8, 0.3, 1)` : 'none';
+    deckTrack.style.transform = x ? `translateX(${x}px)` : '';
+  }
+  /** Slide to the card on that side (it was already peeking in), then put it on screen. */
+  async function turn(dir: number, from = 0): Promise<void> {
+    if (switching) return;
+    const { prev, next } = sides();
+    const to = dir > 0 ? next : prev;
+    if (!to) return setTrack(0, 260); // nothing there: back it goes
+    switching = true;
+    const ms = Math.round(Math.max(140, 260 * (1 - Math.abs(from) / step())));
+    setTrack(-dir * step(), ms);
+    // Meanwhile have the part ready (it's normally kept already).
+    const ready = to.kind === 'part' ? getTake(to.id) : Promise.resolve(null);
+    await new Promise((r) => setTimeout(r, ms));
+    const rec = await ready;
+    switching = false;
+    // The card that slid in is swapped for the real one in the same frame.
+    setTrack(0);
+    if (to.kind === 'plus') showPlus(true);
+    else if (to.kind === 'here') showPlus(false);
+    else if (rec) await goPart(rec.id, dir, false);
   }
 
-  // A sideways swipe on the melody. Notes move up and down and the trim handles sideways,
-  // so a swipe is a quick sideways move that didn't start on a trim handle or move a note.
-  let sw: { x: number; y: number; id: number; on: boolean; dx: number } | null = null;
+  function stepPart(dir: number, dx: number): void {
+    void turn(dir, dx);
+  }
+
+  // A sideways drag on the melody moves the cards with the finger. Notes move up and down and the
+  // trim handles sideways, so it's a sideways move that didn't start on a trim handle or move a note.
+  let sw: { x: number; y: number; id: number; on: boolean; dx: number; t: number } | null = null;
   let swiped = false;
   melodyWrap.addEventListener('pointerdown', (e) => {
-    sw = { x: e.clientX, y: e.clientY, id: e.pointerId, on: false, dx: 0 };
+    if (switching) return;
+    sw = { x: e.clientX, y: e.clientY, id: e.pointerId, on: false, dx: 0, t: performance.now() };
     swiped = false;
   });
   melodyWrap.addEventListener('pointermove', (e) => {
@@ -2898,32 +3090,39 @@ export function mountMobile(root: HTMLElement): void {
     const dy = e.clientY - sw.y;
     if (!sw.on) {
       if (trimDrag || drag?.moved) return void (sw = null);
-      if (Math.abs(dx) < 24 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+      if (Math.abs(dx) < 14 || Math.abs(dx) < Math.abs(dy) * 1.3) return;
       sw.on = true;
+      sw.x = e.clientX; // no jump: the cards start moving from here
       drag = null;
       pendingCue = null;
       pendingChord = null;
+      try {
+        melodyWrap.setPointerCapture(e.pointerId);
+      } catch {
+        // The drag still works while the finger stays over the melody.
+      }
+      return;
     }
+    const { prev, next } = sides();
+    // Nothing on that side: it gives a little and comes back.
+    const free = (dx > 0 && prev) || (dx < 0 && next);
     sw.dx = dx;
-    const target = onPlus ? plusEl : canvas;
-    target.style.transition = 'none';
-    target.style.transform = `translateX(${dx * 0.5}px)`;
+    setTrack(free ? dx : dx * 0.25);
   });
   const swipeEnd = (e: PointerEvent): void => {
     const s = sw;
     sw = null;
     if (!s || !s.on || e.pointerId !== s.id) return;
     swiped = true;
-    setTimeout(() => (swiped = false), 0); // only the click that ends this swipe is swallowed
-    for (const el of [canvas, plusEl]) {
-      el.style.transition = '';
-      el.style.transform = '';
-    }
-    if (Math.abs(s.dx) > 60) stepPart(s.dx < 0 ? 1 : -1);
+    setTimeout(() => (swiped = false), 0); // only the click that ends this drag is swallowed
+    const v = s.dx / Math.max(1, performance.now() - s.t);
+    const far = Math.abs(s.dx) > step() * 0.3 || (Math.abs(s.dx) > 30 && Math.abs(v) > 0.35);
+    if (far) stepPart(s.dx < 0 ? 1 : -1, s.dx);
+    else setTrack(0, 220);
   };
   melodyWrap.addEventListener('pointerup', swipeEnd);
   melodyWrap.addEventListener('pointercancel', swipeEnd);
-  // A swipe that ends on a button isn't a tap on it.
+  // A drag that ends on a button isn't a tap on it.
   melodyWrap.addEventListener('click', (e) => {
     if (!swiped) return;
     swiped = false;
@@ -2975,7 +3174,7 @@ export function mountMobile(root: HTMLElement): void {
     const inherit: Partial<RecordingMeta> = {};
     for (const k of INHERIT) if (rec[k] !== undefined) (inherit as Record<string, unknown>)[k] = rec[k];
     for (const [i, m] of group.entries()) {
-      await patchMeta(m.id, { ...inherit, name: rec.name, song: songOf(rec), order: order + i, part: m.part ?? newPartLabel(songParts.length + i) }).catch(() => undefined);
+      await patchPart(m.id, { ...inherit, name: rec.name, song: songOf(rec), order: order + i, part: m.part ?? newPartLabel(songParts.length + i) }).catch(() => undefined);
     }
     songMix = null;
     closeSheet(songSheet);
@@ -3052,7 +3251,11 @@ export function mountMobile(root: HTMLElement): void {
     if (!recs.length) return;
     row.classList.add('leaving');
     row.style.transform = 'translateX(-110%)';
-    for (const r of recs) await deleteRecording(r.id);
+    for (const r of recs) {
+      await deleteRecording(r.id);
+      partCache.delete(r.id);
+      snaps.delete(r.id);
+    }
     if (current && ids.includes(current.id)) {
       stopPlayback();
       // A part of a song went: the song stays open on the part before it (or the next).
@@ -3089,13 +3292,18 @@ export function mountMobile(root: HTMLElement): void {
       closeSheet(songSheet);
     }
     if (!keepPlaying) stopPlayback();
-    showPlus(false);
-    const rec = await loadRecording(id);
+    const rec = await getTake(id);
     if (!rec) return;
+    if (current && current !== rec) snapCurrent();
+    if (onPlus) {
+      onPlus = false;
+      plusEl.hidden = true;
+    }
     current = rec;
     pendingPart = null;
     cue = 0;
-    await loadSong();
+    // Moving within the song: its parts are known already, show the part right away.
+    if (!songParts.some((p) => p.id === rec.id)) await loadSong();
     if (!rec.analysis) await analyze('normal');
     else {
       setView('result');
