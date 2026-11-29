@@ -23,6 +23,7 @@ import type { Mode } from '../analysis/types';
 import { velocityOf } from '../analysis/velocity';
 import { beatPulse, buzzLevel, setBuzzLevel } from '../haptics';
 import { appendDraft, clearDraft, deleteRecording, listRecordings, loadRecording, patchMeta, saveRecording as storeRecording, takeDraft, type RecordingMeta } from '../storage/db';
+import { nudge, partEnergy, withJoins } from '../music/sections';
 import { groupSongs, ideaCount, joinParts, newPartLabel, nextLabel, partAt, partsOf, restAt, songOf } from '../song';
 import { Player, type PlayOptions } from './player';
 import { hardTune, tuneVoice } from '../music/tune';
@@ -256,7 +257,11 @@ export function mountMobile(root: HTMLElement): void {
   /** While a picture is taken: no playhead in it. */
   let snapping = false;
   /** The whole song, rendered (kept until a part changes), and whether it is what's playing. */
-  let songMix: { key: string; buf: AudioBuffer; starts: number[]; parts: { id: string; start: number; from: number; len: number }[] } | null = null;
+  type SongPart = { id: string; start: number; from: number; len: number };
+  /** The whole song put together (kept for the MP3 until a part changes). */
+  let songMix: { key: string; buf: AudioBuffer; starts: number[]; parts: SongPart[] } | null = null;
+  /** The song as it plays: where each part comes in (song time), filled in as the parts are queued. */
+  let songPlan: { parts: SongPart[] } | null = null;
 
   let songPlaying = false;
   let mixing = false;
@@ -398,6 +403,7 @@ export function mountMobile(root: HTMLElement): void {
   });
   dustEl.addEventListener('change', () => {
     if (current) void saveRecording(current, false).catch(() => undefined);
+    shareBand();
   });
 
   rainBtn.addEventListener('click', () => {
@@ -1036,7 +1042,7 @@ export function mountMobile(root: HTMLElement): void {
     }, 50);
     // Every step gets its moment on screen, however fast the work behind it went:
     // steps queue up and each is shown for at least STEP_MS before the next.
-    const STEP_MS = 850;
+    const STEP_MS = 500;
     const queue: (typeof STAGES)[number][] = [];
     let showing = false;
     let idle: (() => void) | null = null;
@@ -1067,7 +1073,7 @@ export function mountMobile(root: HTMLElement): void {
       if (showing) await new Promise<void>((r) => (idle = r));
       upTo = 1.05;
       at = Math.max(at, 0.9);
-      await new Promise((r) => setTimeout(r, 450));
+      await new Promise((r) => setTimeout(r, 250));
       cue = 0;
       player.seek(0);
       setView('result');
@@ -1084,28 +1090,26 @@ export function mountMobile(root: HTMLElement): void {
   // ---------- result ----------
   type Tuned = { key: string; from: Float32Array; samples: Float32Array };
   type LofiMemo = { src: StoredRecording['analysis']; key: string; samples: Float32Array; analysis: NonNullable<StoredRecording['analysis']>; map: (t: number) => number };
-  type TrimMemo = { src: NonNullable<StoredRecording['analysis']>; samples: Float32Array; edited?: Note[]; key: string; part: Pick<StoredRecording, 'samples' | 'analysis' | 'editedNotes'> };
   let tuned: Tuned | null = null;
   let lofi: LofiMemo | null = null;
   let lofiEdited: { from: Note[]; to: Note[] } | null = null;
   /**
-   * The derived audio (drums grid, trim, auto-tune) is worked out for one take at a time. Moving
+   * The derived audio (drums grid, auto-tune) is worked out for one take at a time. Moving
    * between the parts of a song would work it all out again: each take keeps its own here.
    */
-  type Derived = { lofi: LofiMemo | null; lofiEdited: { from: Note[]; to: Note[] } | null; trimMemo: TrimMemo | null; tuned: Tuned | null };
+  type Derived = { lofi: LofiMemo | null; lofiEdited: { from: Note[]; to: Note[] } | null; tuned: Tuned | null };
   const derived = new Map<string, Derived>();
   let derivedOwner = '';
   function ensureDerived(id: string): void {
     if (id === derivedOwner) return;
     if (derivedOwner) {
       derived.delete(derivedOwner);
-      derived.set(derivedOwner, { lofi, lofiEdited, trimMemo, tuned });
+      derived.set(derivedOwner, { lofi, lofiEdited, tuned });
       while (derived.size > 8) derived.delete(derived.keys().next().value as string);
     }
     const d = derived.get(id);
     lofi = d?.lofi ?? null;
     lofiEdited = d?.lofiEdited ?? null;
-    trimMemo = d?.trimMemo ?? null;
     tuned = d?.tuned ?? null;
     derivedOwner = id;
   }
@@ -1113,73 +1117,24 @@ export function mountMobile(root: HTMLElement): void {
   let wandLit = new Set<number>();
   let wandAt = -1e9;
 
-  /**
-   * The take as it is heard and drawn. Normally the take itself. With Lo-fi on:
-   * the same take with its phrases slid and gently stretched onto the beat grid
-   * (audio, notes and pitch line all moved together). Derived, never stored.
-   */
-  // ---------- trim ----------
-  // A take can be trimmed at either end (the fumbling before, the "ok that's it" after). The trimmed
-  // view is silent outside and has no notes there, so chords, loop, drums and export all follow it.
-  let trimMemo: TrimMemo | null = null;
-  function trimmedView(rec: StoredRecording): StoredRecording {
-    ensureDerived(rec.id);
-    const tr = rec.trim;
-    const a = rec.analysis;
-    if (!tr || !a) return rec;
-    const key = `${tr.start}|${tr.end}`;
-    if (trimMemo?.src === a && trimMemo.samples === rec.samples && trimMemo.edited === rec.editedNotes && trimMemo.key === key) return { ...rec, ...trimMemo.part };
-    const inside = (n: Note): boolean => {
-      const mid = n.start + n.duration / 2;
-      return mid >= tr.start && mid <= tr.end;
-    };
-    const sr = rec.sampleRate;
-    const i0 = Math.max(0, Math.floor(tr.start * sr));
-    const i1 = Math.min(rec.samples.length, Math.ceil(tr.end * sr));
-    const samples = new Float32Array(rec.samples.length);
-    samples.set(rec.samples.subarray(i0, i1), i0);
-    const fade = Math.min(Math.round(0.015 * sr), (i1 - i0) >> 1);
-    for (let k = 0; k < fade; k++) {
-      samples[i0 + k] *= k / fade;
-      samples[i1 - 1 - k] *= k / fade;
-    }
-    const p = a.pitch;
-    const f0Hz = Float32Array.from(p.f0Hz, (f, i) => (p.times[i] >= tr.start && p.times[i] <= tr.end ? f : 0));
-    const part = { samples, analysis: { ...a, notes: a.notes.filter(inside), pitch: { ...p, f0Hz } }, editedNotes: rec.editedNotes?.filter(inside) };
-    trimMemo = { src: a, samples: rec.samples, edited: rec.editedNotes, key, part };
-    return { ...rec, ...part };
-  }
-  /** Recording time → where it is drawn (the drums slide the singing onto their grid), and back. */
-  function shownTime(t: number): number {
-    return drumsOn() && lofi ? lofi.map(t) : t;
-  }
-  function recTime(x: number): number {
-    if (!current) return x;
-    let lo = 0;
-    let hi = current.samples.length / current.sampleRate;
-    if (!(drumsOn() && lofi)) return Math.max(lo, Math.min(hi, x));
-    for (let k = 0; k < 40; k++) {
-      const mid = (lo + hi) / 2;
-      if (shownTime(mid) < x) lo = mid;
-      else hi = mid;
-    }
-    return (lo + hi) / 2;
-  }
-  /** While a trim handle is held: which one, and where it is (recording time). Applied on release. */
-  let trimDrag: { end: 'start' | 'end'; t: number } | null = null;
   /** A tap on empty melody: the cue goes there when the finger lifts (unless it was a swipe). */
   let pendingCue: number | null = null;
   /** A tap on a chord name: it changes when the finger lifts (unless it was a swipe). */
   let pendingChord: number | null = null;
 
+  /**
+   * The take as it is heard and drawn. Normally the take itself. With Lo-fi on:
+   * the same take with its phrases slid and gently stretched onto the beat grid
+   * (audio, notes and pitch line all moved together). Derived, never stored.
+   */
   function take(): StoredRecording | null {
     const rec0 = current;
     if (!rec0 || !rec0.analysis) return rec0;
     ensureDerived(rec0.id);
-    const rec = trimmedView(rec0);
+    const rec = rec0;
     if (!drumsOn(rec) || !rec.analysis) return rec;
     const s0 = effectiveSettings(rec.analysis, rec.overrides);
-    const key = `${rec.id}|${s0.bpm}|${s0.firstBeatMs}|${rec0.trim?.start}|${rec0.trim?.end}`;
+    const key = `${rec.id}|${s0.bpm}|${s0.firstBeatMs}`;
     if (!lofi || lofi.src !== rec.analysis || lofi.key !== key) {
       const a = rec.analysis;
       const w = alignToGrid(rec.samples, rec.sampleRate, a.notes, s0.bpm, s0.firstBeatMs / 1000);
@@ -1248,13 +1203,8 @@ export function mountMobile(root: HTMLElement): void {
     const first = Math.min(...shown.map((n) => n.start));
     const last = Math.max(...shown.map((n) => n.start + n.duration));
     const lp = loopSpan();
-    let lo = Math.max(0, Math.min(first - 0.35, lp ? lp[0] - 0.1 : Infinity));
-    let hi = Math.max(Math.min(dur, last + 0.5), lp ? lp[1] + 0.1 : 0);
-    const all = current?.trim ? (effectiveAnalysis(current)?.notes ?? []) : [];
-    if (all.length) {
-      lo = Math.max(0, Math.min(lo, shownTime(Math.min(...all.map((n) => n.start))) - 0.35));
-      hi = Math.max(hi, Math.min(dur, shownTime(Math.max(...all.map((n) => n.start + n.duration))) + 0.5));
-    }
+    const lo = Math.max(0, Math.min(first - 0.35, lp ? lp[0] - 0.1 : Infinity));
+    const hi = Math.max(Math.min(dur, last + 0.5), lp ? lp[1] + 0.1 : 0);
     return [lo, hi];
   }
 
@@ -1527,6 +1477,7 @@ export function mountMobile(root: HTMLElement): void {
     lastGesture = null;
     paintUndo();
     void storeRecording(rec, layersMoved).catch(() => undefined);
+    shareBand();
     render();
     if (player.playing) void startPlayback(player.position);
     flashHint(`undid ${what}${undos.length ? ` · ${undos.length} more` : ''}`);
@@ -1537,6 +1488,7 @@ export function mountMobile(root: HTMLElement): void {
   }
   function refresh(): void {
     save();
+    shareBand();
     render();
     warmSong();
     if (player.playing && !songPlaying) void startPlayback(player.position);
@@ -1828,7 +1780,9 @@ export function mountMobile(root: HTMLElement): void {
       }
     }
     void saveRecording(current, false).catch(() => undefined);
+    shareBand();
     render();
+    warmSong();
     if (player.playing) void startPlayback(player.position);
   }
   $<HTMLButtonElement>('m-bpm-fact').addEventListener('click', () => {
@@ -2075,34 +2029,6 @@ export function mountMobile(root: HTMLElement): void {
       c.globalAlpha = 1;
     }
 
-    // Trim: what is cut off is dimmed; a slim handle at each end (at the view's edge when untrimmed).
-    {
-      const own = current ?? rec; // the recording itself (the drums may have stretched rec)
-      const dur0 = own.samples.length / own.sampleRate;
-      const tr = current?.trim;
-      const ts = trimDrag?.end === 'start' ? trimDrag.t : (tr?.start ?? 0);
-      const te = trimDrag?.end === 'end' ? trimDrag.t : (tr?.end ?? dur0);
-      const xs = Math.max(4, Math.min(g.W - 4, g.x(shownTime(ts))));
-      const xe = Math.max(4, Math.min(g.W - 4, g.x(shownTime(te))));
-      c.fillStyle = getComputedStyle(root).getPropertyValue('--bg').trim();
-      c.globalAlpha = 0.72;
-      if (ts > 0.01) c.fillRect(0, 0, xs, g.H);
-      if (te < dur0 - 0.01) c.fillRect(xe, 0, g.W - xe, g.H);
-      for (const [x, which] of [
-        [xs, 'start'],
-        [xe, 'end'],
-      ] as const) {
-        const held = trimDrag?.end === which;
-        c.globalAlpha = held ? 0.9 : 0.35;
-        c.fillStyle = held ? col.accent : col.muted;
-        c.fillRect(Math.round(x) - 0.5, HEAD, 1.5, g.H - HEAD);
-        c.globalAlpha = held ? 1 : 0.8;
-        pill(c, x - 4, g.H / 2 - 16, 8, 32);
-        c.fill();
-      }
-      c.globalAlpha = 1;
-    }
-
     // Start marker + playhead.
     const xc = g.x(cue);
     c.fillStyle = col.muted;
@@ -2144,7 +2070,7 @@ export function mountMobile(root: HTMLElement): void {
         o.keyTonic = s.key.tonic;
         o.keyMode = s.key.mode;
       }
-      const own = drumsOn() ? (effectiveAnalysis(trimmedView(current))?.notes ?? []) : shown;
+      const own = drumsOn() ? (effectiveAnalysis(current)?.notes ?? []) : shown;
       current.editedNotes = own.map((n) => ({ ...n }));
     }
     const n = current.editedNotes[i];
@@ -2186,25 +2112,6 @@ export function mountMobile(root: HTMLElement): void {
       if (ci >= 0) pendingChord = ci;
       return;
     }
-    // A trim handle (they win over notes: they sit at the very ends).
-    {
-      const dur0 = current.samples.length / current.sampleRate;
-      const x = e.clientX - r.left;
-      const xs = Math.max(4, Math.min(g.W - 4, g.x(shownTime(current.trim?.start ?? 0))));
-      const xe = Math.max(4, Math.min(g.W - 4, g.x(shownTime(current.trim?.end ?? dur0))));
-      const ds = Math.abs(x - xs);
-      const de = Math.abs(x - xe);
-      if (Math.min(ds, de) < 18) {
-        trimDrag = ds <= de ? { end: 'start', t: current.trim?.start ?? 0 } : { end: 'end', t: current.trim?.end ?? dur0 };
-        try {
-          canvas.setPointerCapture(e.pointerId);
-        } catch {
-          // No capture: the drag still works while it stays on the canvas.
-        }
-        draw();
-        return;
-      }
-    }
     const i = shown.findIndex((nn) => t >= nn.start - 0.05 && t <= nn.start + nn.duration + 0.05);
     if (i < 0) {
       pendingCue = Math.max(0, t);
@@ -2220,16 +2127,6 @@ export function mountMobile(root: HTMLElement): void {
     }
   });
   canvas.addEventListener('pointermove', (e) => {
-    if (trimDrag && current) {
-      const r = canvas.getBoundingClientRect();
-      const g = geometry();
-      const dur0 = current.samples.length / current.sampleRate;
-      const t = recTime(g.t(e.clientX - r.left));
-      // At least half a second stays.
-      trimDrag.t = trimDrag.end === 'start' ? Math.max(0, Math.min(t, (current.trim?.end ?? dur0) - 0.5)) : Math.min(dur0, Math.max(t, (current.trim?.start ?? 0) + 0.5));
-      draw();
-      return;
-    }
     if (!drag) return;
     const dy = drag.y - e.clientY;
     if (!drag.moved && Math.abs(dy) < 10) return;
@@ -2256,16 +2153,6 @@ export function mountMobile(root: HTMLElement): void {
       setCue(t);
       return;
     }
-    if (trimDrag && current) {
-      const dur0 = current.samples.length / current.sampleRate;
-      const tr = { start: current.trim?.start ?? 0, end: current.trim?.end ?? dur0, [trimDrag.end]: trimDrag.t };
-      trimDrag = null;
-      // Dragged back to the very ends: no trim at all.
-      if (tr.start <= 0.02 && tr.end >= dur0 - 0.02) delete current.trim;
-      else current.trim = { start: Math.round(tr.start * 1000) / 1000, end: Math.round(tr.end * 1000) / 1000 };
-      refresh();
-      return;
-    }
     const d = drag;
     drag = null;
     const n = d ? shown[d.i] : undefined;
@@ -2285,7 +2172,6 @@ export function mountMobile(root: HTMLElement): void {
   canvas.addEventListener('pointercancel', () => {
     pendingChord = null;
     pendingCue = null;
-    trimDrag = null;
     drag = null;
     draw();
   });
@@ -2335,6 +2221,18 @@ export function mountMobile(root: HTMLElement): void {
     const gBpm = current.tapBpm ? s.bpm : grooveTempo(genre, s.bpm);
     const gFirst = lofiDownbeat(shown, s.bpm, s.firstBeatMs / 1000, gBpm);
     const end = lp ? lp[1] : rec.samples.length / rec.sampleRate;
+    // In a song each kind of part has its own energy, and the drums lead from one part into the next.
+    const at = songParts.length > 1 ? songParts.findIndex((p) => p.id === current?.id) : -1;
+    const energy = partEnergy(at >= 0 ? (current.part ?? 'Verse') : undefined);
+    const dFeel = nudge(feelOf(current.drumFeel), energy.drums);
+    const kFeel = nudge(feelOf(current.keysFeel), energy.keys);
+    const bars = lp ?? loopSpan();
+    const groove = (): PlayOptions['drums'] => {
+      const hits = grooveDrums(genre, gBpm, gFirst, end, dFeel);
+      if (at < 0 || !bars) return hits;
+      const fillOn = genre === 'latin' ? 'timbale' : genre === 'bossa' ? 'conga' : 'snare';
+      return withJoins(hits, { bars, bpm: gBpm, fillOut: at < songParts.length - 1, accentIn: at > 0, fillOn, level: genre === 'dream' ? 0.6 : 1 });
+    };
     const o: PlayOptions = {
       from,
       click: false,
@@ -2348,31 +2246,31 @@ export function mountMobile(root: HTMLElement): void {
         : [],
       notesTuningCents: on(toggles.voice) ? s.tuningCents : 0,
       notesGain: on(toggles.voice) ? 0.16 : 0.28,
-      drums: drumsOn() ? grooveDrums(genre, gBpm, gFirst, end, feelOf(current.drumFeel)) : [],
+      drums: drumsOn() ? groove() : [],
       drumStyle: genre === 'lofi' || genre === 'dream' ? 'lofi' : 'latin',
       rain: rainOn(),
-      keysFeel: feelOf(current.keysFeel),
+      keysFeel: kFeel,
       chords: keysOn() && genre === 'lofi' ? backing : [],
       comp: !keysOn()
         ? []
         : genre === 'latin'
-          ? montuno(backing, gBpm, gFirst, end, feelOf(current.keysFeel))
+          ? montuno(backing, gBpm, gFirst, end, kFeel)
           : genre === 'bossa'
-            ? bossa(backing, gBpm, gFirst, end, feelOf(current.keysFeel))
+            ? bossa(backing, gBpm, gFirst, end, kFeel)
             : genre === 'dream'
-              ? pads(backing, end, feelOf(current.keysFeel), gBpm)
+              ? pads(backing, end, kFeel, gBpm)
               : [],
       compSound: genre === 'dream' ? 'pad' : 'keys',
       compRing: genre === 'bossa' ? 0.7 : undefined,
       // A warm bass under the chords (it comes and goes with them).
-      bass: keysOn() ? bassLine(genre, backing, gBpm, gFirst, end, feelOf(current.drumFeel)) : [],
+      bass: keysOn() ? bassLine(genre, backing, gBpm, gFirst, end, dFeel) : [],
       layers: [],
       keysTone: vibeOf(current)?.tone,
       dust: dustOf(current),
       voiceRoom: vibeOf(current)?.room,
       voiceEcho: vibeOf(current)?.echo,
       voiceFx: vfxOf(current),
-      backing: vibeOf(current)?.backing,
+      backing: (vibeOf(current)?.backing ?? 1) * energy.level,
       drumDark: vibeOf(current)?.drumDark,
       backingTuningCents: on(toggles.voice) ? s.tuningCents : 0,
       chordStyle: 'floaty',
@@ -2382,7 +2280,6 @@ export function mountMobile(root: HTMLElement): void {
   }
 
   async function startPlayback(from: number): Promise<void> {
-    await renderLock; // a part being rendered in the background finishes first (one place renders)
     const p = playOptions(from, on(toggles.loop) ? loopSpan() : null);
     if (!p) return;
     songPlaying = false;
@@ -2481,13 +2378,13 @@ export function mountMobile(root: HTMLElement): void {
   function heardAt(): number {
     if (!player.playing || snapping) return -1;
     const t = player.heardPosition;
-    if (!songPlaying || !songMix) return t;
+    if (!songPlaying || !songPlan) return t;
     const q = songPartAt(t);
     return q && q.id === current?.id ? t - q.start + q.from : -1;
   }
-  function songPartAt(t: number): NonNullable<typeof songMix>['parts'][number] | undefined {
-    let q = songMix?.parts[0];
-    for (const x of songMix?.parts ?? []) if (t >= x.start) q = x;
+  function songPartAt(t: number): SongPart | undefined {
+    let q = songPlan?.parts[0];
+    for (const x of songPlan?.parts ?? []) if (t >= x.start) q = x;
     return q;
   }
   function stopPlayback(): void {
@@ -2618,6 +2515,54 @@ export function mountMobile(root: HTMLElement): void {
     title.classList.add('back');
   }
 
+  /**
+   * The band is the song's: a change to its sound, tempo or key in one part is made in every part,
+   * so the parts stay one track. What each part sings, and its own chords, stay its own.
+   */
+  function shareBand(): void {
+    const rec = current;
+    const s = settings();
+    if (!rec || !s || songParts.length < 2) return;
+    let changed = false;
+    for (const m of songParts) {
+      if (m.id === rec.id) continue;
+      const patch: Partial<RecordingMeta> = {};
+      for (const k of INHERIT) if (JSON.stringify(m[k]) !== JSON.stringify(rec[k])) (patch as Record<string, unknown>)[k] = rec[k];
+      if (m.tapBpm !== rec.tapBpm) patch.tapBpm = rec.tapBpm;
+      // Tempo and key: only when they really differ (each part keeps its own beat grid, refitted).
+      const r = partCache.get(m.id);
+      const a = r ? effectiveAnalysis(r) : null;
+      if (r && a) {
+        const rs = effectiveSettings(a, r.overrides);
+        const o = { ...r.overrides };
+        let moved = false;
+        if (Math.abs(rs.bpm - s.bpm) > 0.5) {
+          o.bpm = s.bpm;
+          const fb = fitGridAtBpm(onsetsFromNotes(a.notes), s.bpm);
+          if (fb !== null) {
+            o.firstBeatMs = Math.round(fb * 1000);
+            o.firstBeatAuto = true;
+          }
+          moved = true;
+        }
+        if (s.key && (rs.key?.tonic !== s.key.tonic || rs.key?.mode !== s.key.mode)) {
+          o.keyTonic = s.key.tonic;
+          o.keyMode = s.key.mode;
+          moved = true;
+        }
+        if (moved) patch.overrides = o;
+      }
+      if (!Object.keys(patch).length) continue;
+      Object.assign(m, patch);
+      void patchPart(m.id, patch).catch(() => undefined);
+      changed = true;
+    }
+    if (changed) {
+      songMix = null;
+      queueSnaps();
+    }
+  }
+
   /** The parts in this order, from now on. */
   function applyOrder(ids: string[]): void {
     const byId = new Map(songParts.map((p) => [p.id, p]));
@@ -2647,7 +2592,7 @@ export function mountMobile(root: HTMLElement): void {
       const r = partCache.get(p.id);
       if (p.id !== rec.id && !snaps.has(p.id) && r?.analysis) snapPart(r);
     }
-    const lenOf = (p: RecordingMeta): number => (p.trim ? p.trim.end - p.trim.start : p.durationSec);
+    const lenOf = (p: RecordingMeta): number => p.durationSec;
     const s = settings();
     const total = parts.reduce((t, p) => t + lenOf(p), 0);
     const facts = s ? `${s.key?.name ?? ''} · ${Math.round(s.bpm)} · ${fmt(total)}` : '';
@@ -2819,10 +2764,10 @@ export function mountMobile(root: HTMLElement): void {
    * at a time (its notes, chords, band), so it borrows itself for each part in turn.
    */
   const partRenders = new Map<string, { key: string; buf: AudioBuffer; len: number; from: number }>();
-  /** One render at a time (the player renders in one place), and live playback waits for it. */
+  /** One render at a time (they share the CPU); live playback never waits for one. */
   let renderLock: Promise<unknown> = Promise.resolve();
   let warming = false;
-  const renderKeyOf = (r: StoredRecording): string => `${snapOf(r).data}|${on(toggles.voice)}|${on(toggles.melody)}|${r.analysis?.quality ?? ''}`;
+  const renderKeyOf = (r: StoredRecording): string => `${snapOf(r).data}|${r.part}|${songParts.findIndex((p) => p.id === r.id)}/${songParts.length}|${on(toggles.voice)}|${on(toggles.melody)}|${r.analysis?.quality ?? ''}`;
 
   /** Render one part (if it changed since last time). */
   function renderPart(r: StoredRecording, progress?: (f: number) => void): Promise<void> {
@@ -2864,7 +2809,10 @@ export function mountMobile(root: HTMLElement): void {
         if (warming || stripParts().length < 2) return;
         warming = true;
         try {
-          for (const m of stripParts()) {
+          // The part on screen first (Play starts from it), then outwards from it.
+          const here = stripParts().findIndex((m) => m.id === current?.id);
+          const order = stripParts().map((m, i) => ({ m, d: Math.abs(i - here) + (i < here ? 0.5 : 0) })).sort((x, y) => x.d - y.d);
+          for (const { m } of order) {
             // Playing, or busy with a finger: try again a bit later.
             if (player.playing || mixing || sw || drag || view !== 'result') return warmSong(1500);
             const r = m.id === current?.id ? current : await getTake(m.id);
@@ -2907,24 +2855,49 @@ export function mountMobile(root: HTMLElement): void {
     return songMix;
   }
 
-  /** Play the song, left to right, from the part on screen (fromStart: from its first part). */
+  /**
+   * Play the song, left to right, from the part on screen (fromStart: from its first part). It
+   * starts as soon as its first part is rendered (usually it already is); the others are rendered in
+   * turn while it plays and each is queued to come in on its bars.
+   */
   async function playSong(fromStart = false): Promise<void> {
     if (mixing) return;
     if (songPlaying) return stopPlayback();
     stopPlayback();
+    const home = current;
+    if (!home || songParts.length < 2) return;
     const btn = songBody.querySelector<HTMLElement>('[data-play]');
     mixing = true;
     btn?.classList.add('busy');
-    // Only when there's real waiting: a ring round Play fills as the parts are put together.
+    // Only when there's real waiting: a ring round Play fills as the first part is put together.
     const ringAt = setTimeout(() => playBtn.classList.add('mixing'), 150);
     const show = (f: number): void => {
       btn?.style.setProperty('--p', f.toFixed(3));
       playBtn.style.setProperty('--p', f.toFixed(3));
     };
+    let recs: StoredRecording[] = [];
+    let plan: { parts: SongPart[] } | null = null;
+    let t = 0;
+    const add = (r: StoredRecording): boolean => {
+      const x = partRenders.get(r.id);
+      if (!plan || songPlan !== plan || !x) return false;
+      const start = player.chainPart(x.buf, 0.05, t, 0.8);
+      if (start === null) return false;
+      plan.parts.push({ id: r.id, start, from: x.from, len: x.len });
+      t = start + x.len;
+      return true;
+    };
     try {
-      const mix = await mixSong(show, fromStart ? undefined : current?.id);
-      if (!mix) return;
-      await player.playBuffer(mix.buf, 0);
+      const at = fromStart ? 0 : Math.max(0, songParts.findIndex((m) => m.id === home.id));
+      const metas = songParts.slice(at);
+      recs = (await Promise.all(metas.map((m) => (m.id === home.id ? home : getTake(m.id))))).filter((r): r is StoredRecording => !!r?.analysis);
+      if (!recs.length) return;
+      await renderPart(recs[0], show);
+      if (current !== home) return;
+      await player.startChain();
+      plan = { parts: [] };
+      songPlan = plan;
+      if (!add(recs[0])) return;
       songPlaying = true;
       playBtn.innerHTML = ICON.stop;
       playBtn.setAttribute('aria-label', 'Stop');
@@ -2933,6 +2906,7 @@ export function mountMobile(root: HTMLElement): void {
       requestAnimationFrame(songScroll);
     } catch (e) {
       flashHint(`couldn't play the song: ${e instanceof Error ? e.message : String(e)}`);
+      return;
     } finally {
       clearTimeout(ringAt);
       mixing = false;
@@ -2941,6 +2915,12 @@ export function mountMobile(root: HTMLElement): void {
       btn?.classList.remove('busy');
       btn?.style.removeProperty('--p');
     }
+    // The rest, one after another while the song plays.
+    for (const r of recs.slice(1)) {
+      if (songPlan !== plan || !songPlaying) return;
+      await renderPart(r).catch(() => undefined);
+      if (!add(r)) return;
+    }
   }
 
   /** While the song plays: the part you hear is lit. */
@@ -2948,7 +2928,7 @@ export function mountMobile(root: HTMLElement): void {
   let litId = '';
   /** Light the part you hear; false when the song isn't playing (or the sheet is shut). */
   function paintLit(force: boolean): boolean {
-    if (!songPlaying || !songMix || songSheet.hidden) {
+    if (!songPlaying || !songPlan || songSheet.hidden) {
       litId = '';
       songBody.querySelectorAll('.m-sect.now, .m-map-seg.now').forEach((r) => r.classList.remove('now'));
       songBody.querySelector('.m-map-head')?.classList.remove('on');
@@ -3019,7 +2999,7 @@ export function mountMobile(root: HTMLElement): void {
   async function preloadSong(): Promise<void> {
     for (const p of songParts) await getTake(p.id);
     queueSnaps();
-    warmSong();
+    warmSong(300);
   }
 
   /** A copy of what the melody shows now. */
@@ -3070,7 +3050,7 @@ export function mountMobile(root: HTMLElement): void {
     snapTimer = setTimeout(() => {
       snapTimer = null;
       if (view !== 'result' || !current) return;
-      if (sw || drag || trimDrag || mixing || glide !== null) return queueSnaps();
+      if (sw || drag || mixing || glide !== null) return queueSnaps();
       const parts = stripParts();
       const near = [...parts].sort((a, b) => Math.abs(slotOf(a.id) - pos) - Math.abs(slotOf(b.id) - pos));
       const todo = near.find((p) => p.id !== current?.id && !snaps.has(p.id) && partCache.get(p.id)?.analysis);
@@ -3088,7 +3068,7 @@ export function mountMobile(root: HTMLElement): void {
   /** The parts in the strip: the song's, or the take on its own (also while a new part isn't listed yet). */
   function stripParts(): RecordingMeta[] {
     if (!current || songParts.some((p) => p.id === current?.id)) return songParts;
-    const me = { id: current.id, part: current.part, order: current.order, song: current.song, createdAt: current.createdAt, durationSec: current.samples.length / current.sampleRate, trim: current.trim } as RecordingMeta;
+    const me = { id: current.id, part: current.part, order: current.order, song: current.song, createdAt: current.createdAt, durationSec: current.samples.length / current.sampleRate } as RecordingMeta;
     return current.song ? partsOf([...songParts, me], songOf(current)) : [me];
   }
   /** Slot 0 is the (+) before the first part, then the parts, then the (+) after them. */
@@ -3302,8 +3282,8 @@ export function mountMobile(root: HTMLElement): void {
     if (b) glideTo(Number(b.dataset.i) + 1);
   });
 
-  // A sideways drag anywhere on the strip scrolls it with the finger. Notes move up and down and
-  // the trim handles sideways, so it's a sideways move that didn't start on a trim handle or move a note.
+  // A sideways drag anywhere on the strip scrolls it with the finger. Notes move up and down, so
+  // it's a sideways move that didn't move a note.
   let sw: { x: number; y: number; id: number; on: boolean; p0: number; hist: { t: number; x: number }[] } | null = null;
   let swiped = false;
   /** When the finger last moved the strip: the song's scrolling leaves it alone for a moment. */
@@ -3318,7 +3298,7 @@ export function mountMobile(root: HTMLElement): void {
     const dx = e.clientX - sw.x;
     const dy = e.clientY - sw.y;
     if (!sw.on) {
-      if (trimDrag || drag?.moved) return void (sw = null);
+      if (drag?.moved) return void (sw = null);
       if (Math.abs(dx) < 12 || Math.abs(dx) < Math.abs(dy) * 1.3) return;
       sw.on = true;
       sw.x = e.clientX; // no jump: the strip starts moving from here
@@ -3368,7 +3348,7 @@ export function mountMobile(root: HTMLElement): void {
 
   /** While the song plays: the strip scrolls along with it, the part you hear in the middle. */
   function songScroll(): void {
-    if (!songPlaying || !songMix) return;
+    if (!songPlaying || !songPlan) return;
     requestAnimationFrame(songScroll);
     const q = songPartAt(player.heardPosition);
     if (!q) return;
@@ -3416,7 +3396,7 @@ export function mountMobile(root: HTMLElement): void {
         const b = document.createElement('button');
         b.className = 'm-add-chip';
         b.style.filter = `hue-rotate(${turnOf(labelOf(p))}deg)`;
-        b.textContent = `${labelOf(p) ?? (g.length > 1 ? 'Verse' : 'Idea')} · ${fmt(p.trim ? p.trim.end - p.trim.start : p.durationSec)}`;
+        b.textContent = `${labelOf(p) ?? (g.length > 1 ? 'Verse' : 'Idea')} · ${fmt(p.durationSec)}`;
         b.addEventListener('click', () => void copyPartIn(p.id, at));
         chips.append(b);
       }

@@ -680,10 +680,10 @@ export class Player {
   /**
    * The same thing `play` would play, as a finished stereo file: the loop span `passes` times
    * over (or the whole take once, without a loop), then a few seconds for the last chord, the
-   * room and the rain to ring out and fade. Nothing is heard while it renders.
+   * room and the rain to ring out and fade. Everything is queued into the file in one go and the
+   * player is itself again straight after, so what is playing carries on while the file renders.
    */
   async render(samples: Float32Array, sampleRate: number, o: PlayOptions, passes = 2, onProgress?: (done: number) => void): Promise<AudioBuffer> {
-    this.stop();
     const dur = samples.length / sampleRate;
     const loop = o.loop && o.loop.end - o.loop.start >= 0.05 ? o.loop : null;
     const [a, b] = loop ? [Math.max(0, loop.start), loop.end] : [0, dur];
@@ -693,7 +693,15 @@ export class Player {
     const tail = 3.5;
     const rate = this.ctx?.sampleRate === 48000 ? 48000 : 44100;
     const off = new OfflineAudioContext(2, Math.ceil((lead + len * times + tail) * rate), rate);
-    const keep = { master: this.master, fx: this.fx, shared: this.shared, voiceIn: this.voiceIn, voiceWet: this.voiceWet, voiceEcho: this.voiceEcho, voiceTone: this.voiceTone, samples: this.samples, sampleRate: this.sampleRate, opts: this.opts, dust: this.dust, duration: this.duration };
+    // The sounds first (loaded once, kept), while the player is still the player.
+    const wantsKit = o.drums.length && o.drumStyle && o.drumStyle !== 'plain';
+    const wantsKeys = (o.chords.length > 0 && o.chordStyle === 'floaty') || (!!o.comp?.length && (o.compSound ?? 'keys') === 'keys');
+    const [, , rain] = await Promise.all([wantsKit ? this.loadKit(off) : null, wantsKeys ? this.loadKeys(off) : null, o.rain ? this.loadRain(off) : null]);
+    const keep = {
+      master: this.master, fx: this.fx, shared: this.shared, voiceIn: this.voiceIn, voiceWet: this.voiceWet, voiceEcho: this.voiceEcho, voiceTone: this.voiceTone,
+      samples: this.samples, sampleRate: this.sampleRate, opts: this.opts, dust: this.dust, duration: this.duration,
+      crackle: this.crackle, segments: this.segments, nodes: this.nodes, rendering: this.rendering,
+    };
     try {
       this.rendering = off;
       this.master = null;
@@ -701,16 +709,14 @@ export class Player {
       this.shared = null;
       this.voiceIn = null;
       this.crackle = null;
+      this.segments = [];
       this.samples = samples;
       this.sampleRate = sampleRate;
       this.opts = o;
       this.duration = dur;
       this.dust = Math.max(0, Math.min(1, o.dust ?? 0));
-      if (o.drums.length && o.drumStyle && o.drumStyle !== 'plain') await this.loadKit(off);
-      if ((o.chords.length > 0 && o.chordStyle === 'floaty') || (!!o.comp?.length && (o.compSound ?? 'keys') === 'keys')) await this.loadKeys(off);
       this.out(off);
       this.startCrackle(off);
-      const rain = o.rain ? await this.loadRain(off) : null;
       if (rain) {
         const src = off.createBufferSource();
         src.buffer = rain;
@@ -724,27 +730,24 @@ export class Player {
       this.voiceSends(off, o);
       this.resetBand(off, o);
       for (let p = 0; p < times; p++) this.schedule(this.pass(a, b, lead + p * len), a, b);
-      // How far the file has got, for a progress bar (the context's clock runs ahead as it renders).
-      const total = off.length / off.sampleRate;
-      const watch = onProgress ? setInterval(() => onProgress(Math.min(1, off.currentTime / total)), 100) : null;
-      const buf = await off.startRendering().finally(() => watch && clearInterval(watch));
-      onProgress?.(1);
-      // The ending: everything still ringing fades away over the last two seconds.
-      const fade = Math.min(buf.length, Math.round(2 * rate));
-      for (let ch = 0; ch < buf.numberOfChannels; ch++) {
-        const d = buf.getChannelData(ch);
-        for (let i = 0; i < fade; i++) {
-          const x = i / fade;
-          d[d.length - 1 - i] *= x * x;
-        }
-      }
-      return buf;
     } finally {
-      this.rendering = null;
-      this.crackle = null;
-      this.segments = [];
       Object.assign(this, keep);
     }
+    // How far the file has got, for a progress bar (the context's clock runs ahead as it renders).
+    const total = off.length / off.sampleRate;
+    const watch = onProgress ? setInterval(() => onProgress(Math.min(1, off.currentTime / total)), 100) : null;
+    const buf = await off.startRendering().finally(() => watch && clearInterval(watch));
+    onProgress?.(1);
+    // The ending: everything still ringing fades away over the last two seconds.
+    const fade = Math.min(buf.length, Math.round(2 * rate));
+    for (let ch = 0; ch < buf.numberOfChannels; ch++) {
+      const d = buf.getChannelData(ch);
+      for (let i = 0; i < fade; i++) {
+        const x = i / fade;
+        d[d.length - 1 - i] *= x * x;
+      }
+    }
+    return buf;
   }
 
   async play(samples: Float32Array, sampleRate: number, o: PlayOptions): Promise<void> {
@@ -815,6 +818,57 @@ export class Player {
       this.stopped = 0;
       this.onEnded?.();
     }, (buf.duration - from) * 1000 + 100);
+  }
+
+  /** The song as rendered parts, queued as they come: when song time 0 is heard, and the last part's level. */
+  private chain: { t0: number; last: GainNode | null } | null = null;
+
+  /** Start a song of rendered parts. It is silent until its first part comes (`chainPart`). */
+  async startChain(): Promise<void> {
+    this.stop();
+    const ctx = this.live();
+    if (ctx.state !== 'running') await ctx.resume().catch(() => undefined);
+    const t0 = ctx.currentTime + 0.06;
+    this.chain = { t0, last: null };
+    this.playing = true;
+    stayAwake('playing', true);
+    this.segments = [{ start: 0, end: 0, at: t0, nodes: [] }];
+  }
+
+  /**
+   * The song's next part: its bars from song time `at` (the render has `lead` s of air before
+   * them). The ring-out of the part before fades away under it over `fade` s. A part that comes
+   * too late starts as soon as it can. Returns the song time its bars really start at (null: the
+   * song has stopped).
+   */
+  chainPart(buf: AudioBuffer, lead: number, at: number, fade: number): number | null {
+    const ctx = this.ctx;
+    const c = this.chain;
+    const seg = this.segments[0];
+    if (!ctx || !c || !this.playing || !seg) return null;
+    const start = Math.max(at, ctx.currentTime + 0.03 - c.t0 + lead);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const g = ctx.createGain();
+    src.connect(g).connect(ctx.destination);
+    src.start(c.t0 + start - lead);
+    seg.nodes.push(src);
+    if (c.last) {
+      c.last.gain.setValueAtTime(1, c.t0 + start);
+      c.last.gain.linearRampToValueAtTime(0, c.t0 + start + fade);
+    }
+    c.last = g;
+    seg.end = start - lead + buf.duration;
+    if (this.endTimer) clearTimeout(this.endTimer);
+    this.endTimer = setTimeout(
+      () => {
+        this.stop(false);
+        this.stopped = 0;
+        this.onEnded?.();
+      },
+      (c.t0 + seg.end - ctx.currentTime) * 1000 + 100,
+    );
+    return start;
   }
 
   /** How far ahead (s) sound is queued while playing, and in steps of how long. */
@@ -1891,6 +1945,7 @@ export class Player {
     this.endTimer = null;
     this.cursor = null;
     this.looping = null;
+    this.chain = null;
     for (const seg of this.segments) {
       for (const n of seg.nodes) {
         try {
