@@ -29,7 +29,18 @@ export function mountBackdrop(beat: () => number | null): Backdrop {
   const grain = document.createElement('div');
   grain.className = 'bd-grain';
   grain.setAttribute('aria-hidden', 'true');
-  document.body.prepend(light, grain);
+  const shapes = document.createElement('div');
+  shapes.className = 'bd-shapes';
+  shapes.setAttribute('aria-hidden', 'true');
+  // A few thin outlines that float and turn very slowly (CSS only: no work per frame).
+  shapes.innerHTML = [
+    '<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="46"/></svg>',
+    '<svg viewBox="0 0 100 100"><path d="M50 6 L94 84 L6 84 Z"/></svg>',
+    '<svg viewBox="0 0 100 100"><rect x="14" y="14" width="72" height="72" rx="6"/></svg>',
+    '<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="46"/><circle cx="50" cy="50" r="30"/></svg>',
+    '<svg viewBox="0 0 100 100"><path d="M8 50 H92"/></svg>',
+  ].join('');
+  document.body.prepend(light, shapes, grain);
   const c = light.getContext('2d', { alpha: true });
 
   // The grain: one grain per device pixel, light and dark specks, warm.
@@ -48,7 +59,7 @@ export function mountBackdrop(beat: () => number | null): Backdrop {
         d[i] = lightSpeck ? 255 : 0;
         d[i + 1] = lightSpeck ? 238 : 0;
         d[i + 2] = lightSpeck ? 214 : 0;
-        d[i + 3] = Math.round(Math.pow(Math.abs(v - 0.5) * 2, 2.2) * (lightSpeck ? 30 : 52));
+        d[i + 3] = Math.round(Math.pow(Math.abs(v - 0.5) * 2, 2.2) * (lightSpeck ? 16 : 28));
       }
       g.putImageData(img, 0, 0);
       grain.style.backgroundImage = `url(${tile.toDataURL()})`;
@@ -57,9 +68,9 @@ export function mountBackdrop(beat: () => number | null): Backdrop {
   }
 
   const lights: Light[] = [
-    { color: '', px: 47, py: 61, ax: 0.32, ay: 0.22, r: 0.5, a: 0.34, phase: 0 },
-    { color: '', px: 67, py: 43, ax: 0.3, ay: 0.28, r: 0.42, a: 0.25, phase: 2.1 },
-    { color: '', px: 89, py: 73, ax: 0.26, ay: 0.3, r: 0.36, a: 0.2, phase: 4.2 },
+    { color: '', px: 83, py: 107, ax: 0.26, ay: 0.18, r: 0.55, a: 0.22, phase: 0 },
+    { color: '', px: 113, py: 71, ax: 0.24, ay: 0.22, r: 0.46, a: 0.16, phase: 2.1 },
+    { color: '', px: 149, py: 127, ax: 0.2, ay: 0.24, r: 0.4, a: 0.12, phase: 4.2 },
   ];
   const homes: [number, number][] = [
     [0.3, 0.12],
@@ -111,14 +122,14 @@ export function mountBackdrop(beat: () => number | null): Backdrop {
     const t = now / 1000;
     // The beat: a soft swell on each one, easing away.
     const b = beat();
-    const target = b === null ? 0 : Math.exp(-b * 5);
-    breath += (target - breath) * (b === null ? 0.05 : 0.5);
+    const target = b === null ? 0 : Math.exp(-b * 3);
+    breath += (target - breath) * (b === null ? 0.03 : 0.25);
     // The lean: towards the finger for a few seconds after it lands, then home.
     const leaning = lean && now - lean.t < 6000;
-    lx.k += ((leaning ? 1 : 0) - lx.k) * 0.02;
+    lx.k += ((leaning ? 1 : 0) - lx.k) * 0.01;
     if (leaning && lean) {
-      lx.x += (lean.x - lx.x) * 0.03;
-      lx.y += (lean.y - lx.y) * 0.03;
+      lx.x += (lean.x - lx.x) * 0.015;
+      lx.y += (lean.y - lx.y) * 0.015;
     }
 
     c.globalCompositeOperation = 'source-over';
@@ -131,8 +142,8 @@ export function mountBackdrop(beat: () => number | null): Backdrop {
       const y0 = hy + L.ay * Math.sin((t * 2 * Math.PI) / L.py + L.phase * 1.3);
       const x = (x0 + (lx.x - x0) * lx.k * 0.35) * W;
       const y = (y0 + (lx.y - y0) * lx.k * 0.35) * H;
-      const r = L.r * R * (1 + 0.06 * Math.sin(t / 7 + i) + 0.08 * breath);
-      const a = L.a * (1 + 0.55 * breath);
+      const r = L.r * R * (1 + 0.05 * Math.sin(t / 11 + i) + 0.03 * breath);
+      const a = L.a * (1 + 0.25 * breath);
       const g = c.createRadialGradient(x, y, 0, x, y, r);
       g.addColorStop(0, rgba(L.color, a));
       g.addColorStop(0.3, rgba(L.color, a * 0.55));
@@ -143,15 +154,16 @@ export function mountBackdrop(beat: () => number | null): Backdrop {
     });
     // Blooms: a soft light where the finger landed, opening and fading.
     for (let k = blooms.length - 1; k >= 0; k--) {
-      const f = (now - blooms[k].t) / 1800;
+      const f = (now - blooms[k].t) / 2600;
       if (f >= 1) {
         blooms.splice(k, 1);
         continue;
       }
       const x = blooms[k].x * W;
       const y = blooms[k].y * H;
-      const r = R * (0.12 + 0.35 * Math.sqrt(f));
-      const a = 0.16 * (1 - f) * (1 - f);
+      const r = R * (0.1 + 0.3 * Math.sqrt(f));
+      // Up softly, then away: a breath of light, not a flash.
+      const a = 0.08 * Math.sin(Math.PI * Math.min(1, f * 2.2)) ** 2 * (1 - f);
       const g = c.createRadialGradient(x, y, 0, x, y, r);
       g.addColorStop(0, rgba(lights[0].color, a));
       g.addColorStop(1, rgba(lights[0].color, 0));
