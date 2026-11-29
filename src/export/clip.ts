@@ -286,7 +286,7 @@ export function clipPainter(i: ClipInput, scale = 3): { duration: number; draw: 
     b.fillRect(0, 0, W, H);
     const vg = b.createRadialGradient(W / 2, H * 0.44, H * 0.24, W / 2, H * 0.48, H * 0.78);
     vg.addColorStop(0, 'rgba(0,0,0,0)');
-    vg.addColorStop(1, `rgba(0,0,0,${V === 'dark' ? 0.5 : 0.36})`);
+    vg.addColorStop(1, `rgba(0,0,0,${V === 'dark' ? 0.36 : 0.22})`);
     b.fillStyle = vg;
     b.fillRect(0, 0, W, H);
   }
@@ -294,7 +294,7 @@ export function clipPainter(i: ClipInput, scale = 3): { duration: number; draw: 
    *  paper. It stays still on purpose: grain that changes each frame is noise the encoder can't
    *  predict, and it tripled the file size and pushed it far past the bitrate. */
   const GT = 256;
-  const grainAmt = 0.7 * (V === 'soft' ? 0.085 : V === 'dark' ? 0.07 : 0.06);
+  const grainAmt = 0.35 * (V === 'soft' ? 0.085 : V === 'dark' ? 0.07 : 0.06);
   const grainTile: AnyCanvas = (() => {
     const c = makeCanvas(GT, GT);
     const x = c.getContext('2d') as Ctx;
@@ -338,46 +338,6 @@ export function clipPainter(i: ClipInput, scale = 3): { duration: number; draw: 
     g.arcTo(x, y + h, x, y, r);
     g.arcTo(x, y, x + w, y, r);
     g.closePath();
-  }
-
-  /** A tapered stroke along pts (a brush line): pointed at the start, and at the end unless `open`. */
-  function taper(g: Ctx, pts: HP[], w0: number, open: boolean): void {
-    const n = pts.length;
-    if (n === 0) return;
-    if (n === 1) {
-      g.beginPath();
-      g.arc(pts[0].x, pts[0].y, w0 * 0.35, 0, Math.PI * 2);
-      g.fill();
-      return;
-    }
-    const L = new Float32Array(n);
-    for (let k = 1; k < n; k++) L[k] = L[k - 1] + Math.hypot(pts[k].x - pts[k - 1].x, pts[k].y - pts[k - 1].y);
-    const T = L[n - 1];
-    const left: HP[] = [];
-    const right: HP[] = [];
-    for (let k = 0; k < n; k++) {
-      const a = pts[Math.max(0, k - 1)];
-      const b = pts[Math.min(n - 1, k + 1)];
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
-      const len = Math.hypot(dx, dy) || 1;
-      const nx = -dy / len;
-      const ny = dx / len;
-      const w = w0 * (0.12 + 0.88 * smooth(L[k] / 14)) * (open ? 1 : 0.12 + 0.88 * smooth((T - L[k]) / 14));
-      left.push({ x: pts[k].x + (nx * w) / 2, y: pts[k].y + (ny * w) / 2 });
-      right.push({ x: pts[k].x - (nx * w) / 2, y: pts[k].y - (ny * w) / 2 });
-    }
-    g.beginPath();
-    g.moveTo(left[0].x, left[0].y);
-    for (let k = 1; k < n; k++) g.lineTo(left[k].x, left[k].y);
-    if (open) {
-      const p = pts[n - 1];
-      const a0 = Math.atan2(left[n - 1].y - p.y, left[n - 1].x - p.x);
-      g.arc(p.x, p.y, w0 / 2, a0, a0 - Math.PI, true);
-    }
-    for (let k = n - 1; k >= 0; k--) g.lineTo(right[k].x, right[k].y);
-    g.closePath();
-    g.fill();
   }
 
   /** The far layer: the room each vibe sits in, drifting slower than the melody (parallax). */
@@ -507,7 +467,7 @@ export function clipPainter(i: ClipInput, scale = 3): { duration: number; draw: 
       return;
     }
     // Dust in the light, nearer than the melody: it drifts against it.
-    const amt = V === 'soft' ? 1.1 : V === 'dream' ? 0.9 : 0.75;
+    const amt = 0.55 * (V === 'soft' ? 1.1 : V === 'dream' ? 0.9 : 0.75);
     const col = V === 'dream' ? C.note : C.line;
     for (const d of dust) {
       const a = (0.1 + 0.08 * Math.sin(t * 2.2 + d.ph)) * amt;
@@ -521,7 +481,7 @@ export function clipPainter(i: ClipInput, scale = 3): { duration: number; draw: 
     }
   }
 
-  /** The hum, drawn as it is heard: a tapered line with a soft wash under it and a dot at the pen. */
+  /** The hum, drawn as it is heard: one plain line. */
   function hum(g: Ctx, t: number): void {
     // The line is done by intro − 0.3; it eases away just as the beat comes in.
     const out = easeInOut((t - intro + 0.3) / 0.42);
@@ -534,12 +494,9 @@ export function clipPainter(i: ClipInput, scale = 3): { duration: number; draw: 
     g.font = `400 12.5px ${SANS}`;
     g.fillText('what I hummed', HX0, TOP - 22);
     const reveal = HX0 + HXW * clamp01(t / Math.max(0.1, intro - 0.3));
-    const WASH = 46;
-    let pen: HP | null = null;
     for (const seg of humSegs) {
       if (seg[0].x > reveal) break;
       let pts = seg;
-      let open = false;
       if (seg[seg.length - 1].x > reveal) {
         // Cut exactly at the pen, between samples.
         let k = 0;
@@ -549,38 +506,14 @@ export function clipPainter(i: ClipInput, scale = 3): { duration: number; draw: 
         const f = b.x > a.x ? clamp01((reveal - a.x) / (b.x - a.x)) : 0;
         pts = seg.slice(0, k + 1);
         pts.push({ x: reveal, y: a.y + (b.y - a.y) * f });
-        open = true;
-        pen = pts[pts.length - 1];
       }
-      // A soft ribbon under the line, following it down and fading.
-      let y0 = Infinity;
-      let y1 = -Infinity;
-      for (const p of pts) {
-        y0 = Math.min(y0, p.y);
-        y1 = Math.max(y1, p.y);
-      }
-      const wash = g.createLinearGradient(0, y0, 0, y1 + WASH);
-      wash.addColorStop(0, rgba(C.accent, V === 'dark' ? 0.08 : 0.12));
-      wash.addColorStop(1, rgba(C.accent, 0));
-      g.fillStyle = wash;
+      g.strokeStyle = C.line;
+      g.lineWidth = 2;
+      g.lineCap = 'round';
+      g.lineJoin = 'round';
       g.beginPath();
-      g.moveTo(pts[0].x, pts[0].y);
-      for (const p of pts) g.lineTo(p.x, p.y);
-      for (let k = pts.length - 1; k >= 0; k--) g.lineTo(pts[k].x, pts[k].y + WASH * (0.3 + 0.7 * smooth(Math.min(pts[k].x - pts[0].x, pts[pts.length - 1].x - pts[k].x) / 18)));
-      g.closePath();
-      g.fill();
-      g.fillStyle = C.line;
-      taper(g, pts, 2.8, open);
-    }
-    if (pen) {
-      g.fillStyle = C.accent;
-      g.beginPath();
-      g.arc(pen.x, pen.y, 3.4, 0, Math.PI * 2);
-      g.fill();
-      g.fillStyle = C.bg;
-      g.beginPath();
-      g.arc(pen.x, pen.y, 1.2, 0, Math.PI * 2);
-      g.fill();
+      pts.forEach((p, k) => (k ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y)));
+      g.stroke();
     }
     g.restore();
   }
@@ -840,82 +773,7 @@ export function clipPainter(i: ClipInput, scale = 3): { duration: number; draw: 
     g.globalAlpha = a;
     g.drawImage(backdrop as CanvasImageSource, 0, 0, W, H);
     g.globalAlpha = 1;
-    const cx = W / 2;
-    const cy = 254;
-    // A record, settling in, its label turning slowly.
-    const rin = easeOut((e + 0.25) / 1.2, 5);
-    if (rin > 0) {
-      g.save();
-      g.globalAlpha = rin;
-      g.translate(cx, cy);
-      g.scale(0.9 + 0.1 * rin, 0.9 + 0.1 * rin);
-      g.fillStyle = mix(C.bg, C.surface, 0.9);
-      g.beginPath();
-      g.arc(0, 0, 54, 0, Math.PI * 2);
-      g.fill();
-      g.lineWidth = HAIR * 0.5;
-      for (let k = 0; k <= 10; k++) {
-        const r = 26 + k * 2.6;
-        g.strokeStyle = rgba(C.line, k % 3 === 0 ? 0.05 : 0.03);
-        g.beginPath();
-        g.arc(0, 0, r, 0, Math.PI * 2);
-        g.stroke();
-      }
-      // Light on the grooves: two still wedges.
-      g.fillStyle = rgba(C.line, 0.04);
-      for (const a0 of [-0.9, Math.PI - 0.9]) {
-        g.beginPath();
-        g.moveTo(0, 0);
-        g.arc(0, 0, 53, a0, a0 + 0.42);
-        g.closePath();
-        g.fill();
-      }
-      const spin = e * 0.9;
-      g.rotate(spin);
-      g.fillStyle = C.accent;
-      g.beginPath();
-      g.arc(0, 0, 20, 0, Math.PI * 2);
-      g.fill();
-      // Two printed lines on the label, opposite each other, so the turning shows.
-      g.strokeStyle = rgba(C.bg, 0.28);
-      g.lineWidth = HAIR;
-      g.lineCap = 'round';
-      for (const a0 of [0, Math.PI]) {
-        g.beginPath();
-        g.arc(0, 0, 13.5, a0 - 0.55, a0 + 0.55);
-        g.stroke();
-      }
-      g.fillStyle = C.bg;
-      g.beginPath();
-      g.arc(0, 0, 2, 0, Math.PI * 2);
-      g.fill();
-      g.restore();
-      // A thin ring draws itself around, then breathes on the beat.
-      const sweep = easeInOut((e - 0.05) / 1.3);
-      if (sweep > 0) {
-        const pulse = Math.pow(Math.max(0, Math.cos((Math.PI * Math.max(0, e - 1.2)) / beat)), 8) * smooth((e - 1.2) / 0.5);
-        g.strokeStyle = rgba(C.accent, 0.3 + 0.15 * pulse);
-        g.lineWidth = HAIR;
-        g.beginPath();
-        g.arc(cx, cy, 66 + 2 * pulse, -Math.PI / 2, -Math.PI / 2 + sweep * Math.PI * 2);
-        g.stroke();
-      }
-    }
-    const wa = easeOut((e - 0.15) / 0.9);
-    if (wa > 0) {
-      g.globalAlpha = wa;
-      wordmark(g, C, W / 2, 360 + 8 * (1 - wa), 32, 1, 'center');
-    }
-    const ta = easeOut((e - 0.45) / 0.9);
-    if (ta > 0) {
-      g.globalAlpha = ta;
-      g.textAlign = 'center';
-      g.fillStyle = C.muted;
-      g.font = `400 14px ${SANS}`;
-      g.fillText('hum anything  →  lo-fi beat', W / 2, 394 + 6 * (1 - ta));
-    }
-    g.globalAlpha = 1;
-    g.textAlign = 'left';
+    recordCard(g, C, e, beat, HAIR);
   }
 
   function grain(g: Ctx): void {
@@ -957,6 +815,90 @@ export function clipPainter(i: ClipInput, scale = 3): { duration: number; draw: 
       grain(g);
     },
   };
+}
+
+/**
+ * The record card (the clip's end, and the app's open screen), at e seconds since it began, in the
+ * 360×640 space: a record settling in, a ring drawing itself round it and breathing on the beat, the
+ * name and the line under it rising in.
+ */
+export function recordCard(g: Ctx, C: ClipColors, e: number, beat: number, HAIR: number): void {
+  const cx = W / 2;
+  const cy = 254;
+  // A record, settling in, its label turning slowly.
+  const rin = easeOut((e + 0.25) / 1.2, 5);
+  if (rin > 0) {
+    g.save();
+    g.globalAlpha = rin;
+    g.translate(cx, cy);
+    g.scale(0.9 + 0.1 * rin, 0.9 + 0.1 * rin);
+    g.fillStyle = mix(C.bg, C.surface, 0.9);
+    g.beginPath();
+    g.arc(0, 0, 54, 0, Math.PI * 2);
+    g.fill();
+    g.lineWidth = HAIR * 0.5;
+    for (let k = 0; k <= 10; k++) {
+      const r = 26 + k * 2.6;
+      g.strokeStyle = rgba(C.line, k % 3 === 0 ? 0.05 : 0.03);
+      g.beginPath();
+      g.arc(0, 0, r, 0, Math.PI * 2);
+      g.stroke();
+    }
+    // Light on the grooves: two still wedges.
+    g.fillStyle = rgba(C.line, 0.04);
+    for (const a0 of [-0.9, Math.PI - 0.9]) {
+      g.beginPath();
+      g.moveTo(0, 0);
+      g.arc(0, 0, 53, a0, a0 + 0.42);
+      g.closePath();
+      g.fill();
+    }
+    const spin = e * 0.9;
+    g.rotate(spin);
+    g.fillStyle = C.accent;
+    g.beginPath();
+    g.arc(0, 0, 20, 0, Math.PI * 2);
+    g.fill();
+    // Two printed lines on the label, opposite each other, so the turning shows.
+    g.strokeStyle = rgba(C.bg, 0.28);
+    g.lineWidth = HAIR;
+    g.lineCap = 'round';
+    for (const a0 of [0, Math.PI]) {
+      g.beginPath();
+      g.arc(0, 0, 13.5, a0 - 0.55, a0 + 0.55);
+      g.stroke();
+    }
+    g.fillStyle = C.bg;
+    g.beginPath();
+    g.arc(0, 0, 2, 0, Math.PI * 2);
+    g.fill();
+    g.restore();
+    // A thin ring draws itself around, then breathes on the beat.
+    const sweep = easeInOut((e - 0.05) / 1.3);
+    if (sweep > 0) {
+      const pulse = Math.pow(Math.max(0, Math.cos((Math.PI * Math.max(0, e - 1.2)) / beat)), 8) * smooth((e - 1.2) / 0.5);
+      g.strokeStyle = rgba(C.accent, 0.3 + 0.15 * pulse);
+      g.lineWidth = HAIR;
+      g.beginPath();
+      g.arc(cx, cy, 66 + 2 * pulse, -Math.PI / 2, -Math.PI / 2 + sweep * Math.PI * 2);
+      g.stroke();
+    }
+  }
+  const wa = easeOut((e - 0.15) / 0.9);
+  if (wa > 0) {
+    g.globalAlpha = wa;
+    wordmark(g, C, W / 2, 360 + 8 * (1 - wa), 32, 1, 'center');
+  }
+  const ta = easeOut((e - 0.45) / 0.9);
+  if (ta > 0) {
+    g.globalAlpha = ta;
+    g.textAlign = 'center';
+    g.fillStyle = C.muted;
+    g.font = `400 14px ${SANS}`;
+    g.fillText('hum anything  →  lo-fi beat', W / 2, 394 + 6 * (1 - ta));
+  }
+  g.globalAlpha = 1;
+  g.textAlign = 'left';
 }
 
 function fit(g: Ctx, s: string, max: number): string {
