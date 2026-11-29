@@ -1869,3 +1869,167 @@ body {
 .m-set .m-share {
   gap: 8px;
 }
+
+/* The wand: the melody's bottom-right corner (the round button next to Play is the song's parts now). */
+.m-melody-wrap .m-wand {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  background: var(--surface-2);
+  display: grid;
+  place-items: center;
+  z-index: 2;
+}
+.m-melody-wrap .m-wand svg {
+  width: 24px;
+  height: 24px;
+}
+.m-melody-wrap .m-wand.lit {
+  background: color-mix(in srgb, var(--keys) 22%, var(--surface-2));
+}
+
+/* Parts: next to Play. A small count once the song has more than one. */
+.m-parts {
+  color: var(--fg);
+}
+.m-parts svg {
+  width: 28px;
+  height: 28px;
+}
+.m-parts-n {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 11px;
+  background: var(--accent);
+  color: var(--bg);
+  font-size: 12px;
+  font-weight: 600;
+  display: grid;
+  place-items: center;
+}
+.m-parts-n[hidden] {
+  display: none;
+}
+
+/* The song sheet: its parts in order, then the next part and the whole song. */
+.m-part-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 2px 10px;
+}
+.m-sect {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 16px;
+  background: var(--surface);
+  min-height: 60px;
+  touch-action: pan-y;
+  transition:
+    transform 220ms ease,
+    opacity 220ms ease,
+    background 220ms ease;
+}
+.m-sect.cur {
+  background: var(--surface-2);
+}
+.m-sect.now {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.m-sect.lifted {
+  background: var(--surface-2);
+  box-shadow: var(--soft);
+  transform: scale(1.02);
+  z-index: 1;
+}
+.m-sect.dragging {
+  transition: none;
+}
+.m-sect.leaving {
+  opacity: 0;
+}
+.m-part-grip {
+  width: 44px;
+  height: 60px;
+  flex: none;
+  color: var(--muted);
+  display: grid;
+  place-items: center;
+  touch-action: none;
+}
+.m-part-grip svg {
+  width: 20px;
+  height: 20px;
+}
+.m-part-label {
+  flex: none;
+  height: 40px;
+  min-width: 92px;
+  padding: 0 16px;
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--fg);
+  font-family: var(--serif);
+  font-size: 16px;
+}
+.m-part-main {
+  flex: 1;
+  align-self: stretch;
+  text-align: right;
+  padding: 0 16px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.m-part-add,
+.m-part-act {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 56px;
+  border-radius: 18px;
+  background: var(--surface);
+  color: var(--fg);
+  font-size: 15px;
+}
+.m-part-add {
+  width: calc(100% - 4px);
+  margin: 0 2px;
+}
+.m-part-add svg,
+.m-part-act svg {
+  width: 20px;
+  height: 20px;
+}
+.m-part-acts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  padding: 8px 2px 0;
+}
+.m-part-act {
+  position: relative;
+  overflow: hidden;
+}
+.m-part-act[data-play] {
+  background: var(--play, var(--fg));
+  color: var(--bg);
+  border-color: transparent;
+}
+/* While the song is being put together: the button fills up. */
+.m-part-act.busy::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: calc(var(--p, 0) * 100%);
+  background: color-mix(in srgb, var(--bg) 25%, transparent);
+  transition: width 200ms linear;
+}

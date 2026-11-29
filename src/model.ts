@@ -81,6 +81,11 @@ export interface StoredRecording {
   rain?: boolean;
   /** Phone page: the part of the recording that counts (seconds into it). Outside it is silent and has no notes. */
   trim?: { start: number; end: number };
+  /** Phone page: the song this take is a part of (the first part's id; see song.ts). Unset = a song of its own. */
+  song?: string;
+  /** Phone page: what part of the song it is (Verse, Chorus…), and where it comes in the song. */
+  part?: string;
+  order?: number;
   /** Loop region (seconds) and whether looping is on. */
   loop?: { start: number; end: number; on: boolean };
 }

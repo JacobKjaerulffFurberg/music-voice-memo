@@ -22,7 +22,8 @@ import { keyChoices } from '../music/wand';
 import type { Mode } from '../analysis/types';
 import { velocityOf } from '../analysis/velocity';
 import { beatPulse, buzzLevel, setBuzzLevel } from '../haptics';
-import { appendDraft, clearDraft, deleteRecording, listRecordings, loadRecording, saveRecording as storeRecording, takeDraft } from '../storage/db';
+import { appendDraft, clearDraft, deleteRecording, listRecordings, loadRecording, patchMeta, saveRecording as storeRecording, takeDraft, type RecordingMeta } from '../storage/db';
+import { groupSongs, ideaCount, joinParts, newPartLabel, nextLabel, partsOf, songOf } from '../song';
 import { Player, type PlayOptions } from './player';
 import { hardTune, tuneVoice } from '../music/tune';
 import { encodeMp3, fileName, handOver, isNativeApp } from '../export/mp3';
@@ -55,6 +56,10 @@ const ICON = {
   tune: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12c1.5-4 3-4 4.5 0s3 4 4.5 0"/><path d="M12 12h9"/><circle cx="21" cy="12" r="0.6" fill="currentColor"/></svg>',
   // Save / send the beat: out of the box, up.
   share: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3"/><path d="M7.5 7.5L12 3l4.5 4.5"/><path d="M5 12v6a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3v-6"/></svg>',
+  // Song parts: blocks stacked into a song.
+  parts: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3.5" width="16" height="5" rx="1.6"/><rect x="4" y="10.5" width="16" height="5" rx="1.6"/><path d="M12 17.5v4M10 19.5h4"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+  grip: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="7" r="1.5"/><circle cx="15" cy="7" r="1.5"/><circle cx="9" cy="12" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="9" cy="17" r="1.5"/><circle cx="15" cy="17" r="1.5"/></svg>',
   cup: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h13v4a6 6 0 0 1-6 6H10a6 6 0 0 1-6-6z"/><path d="M17 11h1.5a2.5 2.5 0 0 1 0 5H16.5"/><path d="M8 3c-.6 1 .6 2 0 3M12 3c-.6 1 .6 2 0 3"/></svg>',
 };
 
@@ -86,13 +91,14 @@ const TEMPLATE = `
       <button class="m-tune" id="m-tune" aria-label="Auto-tune">${ICON.tune}<span class="m-pips" id="m-tune-pips"></span></button>
       <button class="m-vfx" id="m-vfx" aria-label="Voice effects">${ICON.sparkle}<span class="m-pips" id="m-vfx-pips"></span></button>
       <button class="m-chill" id="m-chill" aria-label="Chill the chords">${ICON.cup}<span class="m-pips" id="m-chill-pips"></span></button>
+      <button class="m-wand" id="m-wand" aria-label="Magic wand: a new take on the whole beat">${ICON.wand}</button>
       <div class="m-toast" id="m-toast" aria-live="polite"></div>
     </div>
     <div class="m-track" id="m-vibes">${VIBES.map((v) => `<button class="m-vibe" data-vibe="${v.id}" aria-pressed="false"><i></i>${v.label}</button>`).join('')}</div>
     <div class="m-controls">
       <button class="m-side rec" id="m-new" aria-label="Record a new idea"><span></span></button>
       <button class="m-play" id="m-play" aria-label="Play">${ICON.play}</button>
-      <button class="m-side m-wand" id="m-wand" aria-label="Magic wand: a new take on the whole beat">${ICON.wand}</button>
+      <button class="m-side m-parts" id="m-parts" aria-label="Song parts">${ICON.parts}<span class="m-parts-n" id="m-parts-n" hidden></span></button>
     </div>
   </section>
 
@@ -158,6 +164,9 @@ const TEMPLATE = `
         <button class="m-toggle" id="m-update" hidden>Check for update</button>
       </div>
     </div>
+  </div>
+  <div class="m-sheet" id="m-song" hidden>
+    <div class="m-sheet-panel"><div class="m-sheet-grip"></div><div id="m-song-body"></div></div>
   </div>
   <div class="m-sheet" id="m-pay" hidden>
     <div class="m-sheet-panel"><div class="m-sheet-grip"></div><div id="m-pay-body"></div></div>
@@ -233,6 +242,23 @@ export function mountMobile(root: HTMLElement): void {
   const player = new Player();
   let view: View = 'idle';
   let current: StoredRecording | null = null;
+  /** The parts of the song the open take belongs to, in order (just the take when it stands alone). */
+  let songParts: RecordingMeta[] = [];
+  /** The whole song, rendered (kept until a part changes), and whether it is what's playing. */
+  let songMix: { key: string; buf: AudioBuffer; starts: number[] } | null = null;
+  let songPlaying = false;
+  let mixing = false;
+  /** The next take recorded is another part of this song: its tempo, key, band and sound. */
+  let pendingPart: {
+    song: string;
+    name: string;
+    label: string;
+    order: number;
+    bpm: number;
+    tapBpm?: number;
+    key: { tonic: number; mode: Mode } | null;
+    inherit: Partial<StoredRecording>;
+  } | null = null;
   let chords: Chord[] = [];
   /** The melody as the chords and playback use it (interpreted, or hand-edited). */
   let shown: Note[] = [];
@@ -685,7 +711,8 @@ export function mountMobile(root: HTMLElement): void {
   async function toggleRecord(): Promise<void> {
     if (starting || view === 'analyzing') return;
     if (!recorder.isRecording) {
-      if (!unlocked() && (await listRecordings().catch(() => [])).length >= FREE_IDEAS) {
+      // A song of many parts is one idea; another part of a song is never stopped here.
+      if (!unlocked() && !pendingPart && ideaCount(await listRecordings().catch(() => [])) >= FREE_IDEAS) {
         return void paywall(`Free keeps ${FREE_IDEAS} ideas. Delete one, or unlock.`);
       }
       starting = true;
@@ -731,11 +758,20 @@ export function mountMobile(root: HTMLElement): void {
       analysis: null,
       overrides: {},
     };
-    // Every new idea starts cool.
-    const start = VIBES.find((v) => v.id === DEFAULT_VIBE);
-    if (start) {
-      wearVibe(current, start);
-      paint(start.id);
+    const part = pendingPart;
+    pendingPart = null;
+    if (part) {
+      // Another part of a song: the same band, the same sound, the same name.
+      Object.assign(current, part.inherit, { name: part.name, song: part.song, part: part.label, order: part.order });
+      paint(current.vibe);
+    } else {
+      songParts = [];
+      // Every new idea starts cool.
+      const start = VIBES.find((v) => v.id === DEFAULT_VIBE);
+      if (start) {
+        wearVibe(current, start);
+        paint(start.id);
+      }
     }
     const bpm = tappedBpm;
     tappedBpm = null;
@@ -744,7 +780,24 @@ export function mountMobile(root: HTMLElement): void {
     // Saved for real: the pieces aren't needed any more.
     if (await storeRecording(current).then(() => true, () => false)) dropDraft(at);
     await analyze('normal');
-    if (bpm && current?.analysis) {
+    if (part && current?.analysis) {
+      // On the song's grid and in its key, so the parts follow on from each other.
+      const o = current.overrides;
+      o.bpm = part.bpm;
+      const fb = fitGridAtBpm(onsetsFromNotes(current.analysis.notes), part.bpm);
+      if (fb !== null) {
+        o.firstBeatMs = Math.round(fb * 1000);
+        o.firstBeatAuto = true;
+      }
+      if (part.key) {
+        o.keyTonic = part.key.tonic;
+        o.keyMode = part.key.mode;
+      }
+      if (part.tapBpm) current.tapBpm = part.tapBpm;
+      await saveRecording(current, false).catch(() => undefined);
+      render();
+      void loadSong();
+    } else if (bpm && current?.analysis) {
       // The tap is a hint: the tempo is read from the singing, near what was tapped.
       const t = tempoNearHint(onsetsFromNotes(current.analysis.notes), bpm);
       current.overrides.bpm = t.bpm;
@@ -851,7 +904,8 @@ export function mountMobile(root: HTMLElement): void {
     taps = [];
     tapBtn.classList.remove('counting');
     tapDots.forEach((d) => d.classList.remove('hot'));
-    tapLabel.textContent = tappedBpm ? `♩ ${Math.round(tappedBpm)}` : 'tap tempo';
+    const b = tappedBpm ?? pendingPart?.bpm;
+    tapLabel.textContent = b ? `♩ ${Math.round(b)}` : 'tap tempo';
   }
   tapBtn.addEventListener('pointerdown', (e) => {
     e.preventDefault();
@@ -868,18 +922,22 @@ export function mountMobile(root: HTMLElement): void {
     if (taps.length && now - taps[taps.length - 1] > 2) taps = [];
     taps.push(now);
     click(now, taps.length === 1);
-    lightDots(taps.length);
-    if (taps.length < 4) {
+    lightDots(pendingPart ? 4 : taps.length);
+    if (pendingPart) {
+      // Another part of a song: its tempo is known, one tap starts the count-in.
+      tappedBpm = pendingPart.bpm;
+    } else if (taps.length < 4) {
       tapLabel.textContent = taps.length === 1 ? 'tap' : 'tap…';
       return;
+    } else {
+      // The beat: the average gap of the taps, in a singable range.
+      const P = (taps[3] - taps[0]) / 3;
+      tappedBpm = Math.max(40, Math.min(220, 60 / P));
     }
-    // The beat: the average gap of the taps, in a singable range.
-    const P = (taps[3] - taps[0]) / 3;
-    tappedBpm = Math.max(40, Math.min(220, 60 / P));
     const beat = 60 / tappedBpm;
     tapLabel.textContent = `♩ ${Math.round(tappedBpm)}`;
     tapBtn.classList.add('counting');
-    const t0 = taps[3];
+    const t0 = taps[taps.length - 1];
     taps = [];
     pulse = { t0, beat };
     // Four clicks, then record on the beat after.
@@ -916,6 +974,9 @@ export function mountMobile(root: HTMLElement): void {
   });
   $<HTMLButtonElement>('m-new').addEventListener('click', () => {
     stopPlayback();
+    pendingPart = null;
+    tappedBpm = null;
+    resetTap();
     setView('idle');
   });
 
@@ -1161,7 +1222,11 @@ export function mountMobile(root: HTMLElement): void {
       // One dot = super chill, two = normal, three = busy.
       $<HTMLElement>(`${id}-pips`).innerHTML = [0, 1, 2].map((k) => `<i class="${k <= v ? 'hot' : ''}"></i>`).join('');
     }
-    if (!renaming) title.textContent = rec.name + (rec.analysis.quality === 'high' ? ' ✦' : '');
+    const inSong = songParts.length > 1;
+    if (!renaming) title.textContent = rec.name + (inSong ? ` · ${rec.part ?? 'Verse'}` : '') + (rec.analysis.quality === 'high' ? ' ✦' : '');
+    const partsN = $<HTMLElement>('m-parts-n');
+    partsN.hidden = !inSong;
+    partsN.textContent = String(songParts.length);
     title.classList.add('can');
     const [tonic, mode] = s.key ? [s.key.name.split(' ')[0], s.key.name.split(' ')[1] ?? ''] : ['—', 'key'];
     $<HTMLElement>('m-key').textContent = tonic;
@@ -1298,6 +1363,11 @@ export function mountMobile(root: HTMLElement): void {
       if (keep && name && name !== rec.name) {
         rec.name = name;
         void saveRecording(rec, false).catch(() => undefined);
+        // A song has one name: every part takes it.
+        for (const p of songParts) {
+          p.name = name;
+          if (p.id !== rec.id) void patchMeta(p.id, { name }).catch(() => undefined);
+        }
       }
       if (current === rec) render();
     };
@@ -1313,8 +1383,9 @@ export function mountMobile(root: HTMLElement): void {
   // Changes a moment apart (a drag, a slider) count as one. Opening another take starts afresh.
   type Snap = { data: string; analysis: StoredRecording['analysis']; layers: Layer[]; lkey: string };
   function snapOf(r: StoredRecording): Snap {
-    const { samples: _s, analysis, layers, ...rest } = r;
-    void _s;
+    // Which song it is in, its label and place are the song sheet's: undo leaves them be.
+    const { samples: _s, analysis, layers, song: _g, part: _p, order: _o, ...rest } = r;
+    void _s, void _g, void _p, void _o;
     const ls = (layers ?? []).map((l) => ({ ...l }));
     return { data: JSON.stringify(rest), analysis, layers: ls, lkey: ls.map((l) => `${l.id}${l.muted ? '-' : '+'}`).join() };
   }
@@ -1378,7 +1449,7 @@ export function mountMobile(root: HTMLElement): void {
     const rec = current;
     if (!prev || !rec || rec.id !== baseId) return paintUndo();
     const layersMoved = base?.lkey !== prev.lkey;
-    const keep = { id: rec.id, createdAt: rec.createdAt, sampleRate: rec.sampleRate, samples: rec.samples };
+    const keep = { id: rec.id, createdAt: rec.createdAt, sampleRate: rec.sampleRate, samples: rec.samples, song: rec.song, part: rec.part, order: rec.order };
     for (const k of Object.keys(rec)) delete (rec as unknown as Record<string, unknown>)[k];
     Object.assign(rec, JSON.parse(prev.data), keep, { analysis: prev.analysis, layers: prev.layers.map((l) => ({ ...l })) });
     const what = undoneWhat(base, prev);
@@ -1397,7 +1468,7 @@ export function mountMobile(root: HTMLElement): void {
   function refresh(): void {
     save();
     render();
-    if (player.playing) void startPlayback(player.position);
+    if (player.playing && !songPlaying) void startPlayback(player.position);
   }
 
   $<HTMLButtonElement>('m-spice').addEventListener('click', () => {
@@ -2201,6 +2272,7 @@ export function mountMobile(root: HTMLElement): void {
   async function startPlayback(from: number): Promise<void> {
     const p = playOptions(from, on(toggles.loop) ? loopSpan() : null);
     if (!p) return;
+    songPlaying = false;
     await player.play(p.samples, p.sampleRate, p.o);
     playBtn.innerHTML = ICON.stop;
     playBtn.setAttribute('aria-label', 'Stop');
@@ -2221,7 +2293,10 @@ export function mountMobile(root: HTMLElement): void {
     const passes = on(toggles.loop) ? 2 : 1;
     const p = playOptions(lp ? lp[0] : 0, lp);
     if (!p) return;
-    const name = fileName(current.name);
+    exportAudio(fileName(current.name), (progress) => player.render(p.samples, p.sampleRate, p.o, passes, progress));
+  });
+  /** Make the sound (`make` reports how far it got, 0–1), press it into an MP3 and offer to share it. */
+  function exportAudio(name: string, make: (progress: (f: number) => void) => Promise<AudioBuffer>): void {
     exporting = true;
     exportBtn.classList.add('busy');
     // The same little tune as while listening: one note lands per tenth of the work, the words follow the steps.
@@ -2247,7 +2322,7 @@ export function mountMobile(root: HTMLElement): void {
     void (async () => {
       try {
         // Rendering is most of the work (to 75%), then the MP3.
-        const buf = await player.render(p.samples, p.sampleRate, p.o, passes, (f) => {
+        const buf = await make((f) => {
           done = 0.75 * f;
           if (f > 0.5) word('pressing the vinyl');
         });
@@ -2278,7 +2353,7 @@ export function mountMobile(root: HTMLElement): void {
         exportBtn.classList.remove('busy');
       }
     })();
-  });
+  }
   const busy = $<HTMLDivElement>('m-busy');
   const busyLoad = $<HTMLDivElement>('m-busy-load');
   const busyWord = $<HTMLParagraphElement>('m-busy-word');
@@ -2288,12 +2363,20 @@ export function mountMobile(root: HTMLElement): void {
 
   function stopPlayback(): void {
     player.stop();
+    if (songPlaying) {
+      songPlaying = false;
+      if (!songSheet.hidden) drawSong();
+    }
     player.seek(cue);
     playBtn.innerHTML = ICON.play;
     playBtn.setAttribute('aria-label', 'Play');
     draw();
   }
   player.onEnded = () => {
+    if (songPlaying) {
+      songPlaying = false;
+      if (!songSheet.hidden) drawSong();
+    }
     player.seek(cue);
     playBtn.innerHTML = ICON.play;
     playBtn.setAttribute('aria-label', 'Play');
@@ -2350,28 +2433,331 @@ export function mountMobile(root: HTMLElement): void {
     else recBtn.click();
   });
 
+  // ---------- song parts ----------
+  // A song is takes in order (verse, chorus, bridge…). The third round button shows how many there
+  // are and opens them: drag to reorder, tap a label to change it, swipe one away, record the next
+  // part (on the song's tempo, key and band), and hear or save the whole song.
+  const songSheet = $<HTMLDivElement>('m-song');
+  const songBody = $<HTMLDivElement>('m-song-body');
+
+  /** Read the open take's song from storage: its parts, in order. */
+  async function loadSong(): Promise<void> {
+    const rec = current;
+    if (!rec) return void (songParts = []);
+    const all = await listRecordings().catch(() => [] as RecordingMeta[]);
+    if (current !== rec) return;
+    songParts = partsOf(all, songOf(rec));
+    if (view === 'result') render();
+  }
+
+  /** Save the song bookkeeping (which song, label, order) without it becoming an undo step. */
+  function quietSave(rec: StoredRecording): Promise<void> {
+    return storeRecording(rec, false).catch(() => undefined);
+  }
+
+  /** Fields a new part takes from the song, so it sounds like the same band. */
+  const INHERIT = ['vibe', 'genre', 'drums', 'keys', 'drumFeel', 'keysFeel', 'spice', 'chroma', 'rain', 'dust', 'voiceFx', 'tune', 'chill', 'wand'] as const;
+
+  async function recordPart(): Promise<void> {
+    const rec = current;
+    const s = settings();
+    if (!rec || !s) return;
+    if (!rec.song) {
+      rec.song = rec.id;
+      rec.order = 0;
+      rec.part ??= 'Verse';
+      await quietSave(rec);
+    }
+    await loadSong();
+    const label = newPartLabel(songParts.length);
+    const inherit: Partial<StoredRecording> = {};
+    for (const k of INHERIT) if (rec[k] !== undefined) (inherit as Record<string, unknown>)[k] = rec[k];
+    pendingPart = {
+      song: songOf(rec),
+      name: rec.name,
+      label,
+      order: Math.max(0, ...songParts.map((p) => p.order ?? 0)) + 1,
+      bpm: s.bpm,
+      tapBpm: rec.tapBpm,
+      key: s.key ? { tonic: s.key.tonic, mode: s.key.mode } : null,
+      inherit,
+    };
+    closeSheet(songSheet);
+    stopPlayback();
+    setView('idle');
+    tappedBpm = null;
+    resetTap();
+    hint.textContent = `${label} · tap once to count in`;
+  }
+
+  /** The parts in this order, from now on. */
+  function applyOrder(ids: string[]): void {
+    const byId = new Map(songParts.map((p) => [p.id, p]));
+    songParts = ids.map((id) => byId.get(id)).filter((p): p is RecordingMeta => !!p);
+    songParts.forEach((p, i) => {
+      if (p.order === i) return;
+      p.order = i;
+      if (current && p.id === current.id) {
+        current.order = i;
+        void quietSave(current);
+      } else void patchMeta(p.id, { order: i }).catch(() => undefined);
+    });
+  }
+
+  function drawSong(): void {
+    const rec = current;
+    if (!rec) return;
+    const parts = songParts.length ? songParts : [{ ...rec, durationSec: rec.samples.length / rec.sampleRate } as RecordingMeta];
+    const s = settings();
+    const facts = s ? `${s.key?.name ?? ''} · ${Math.round(s.bpm)}` : '';
+    songBody.innerHTML = `
+      <div class="m-sheet-title"><b></b><span>${facts}</span></div>
+      <div class="m-part-list"></div>
+      <button class="m-part-add" data-add>${ICON.plus}<span>${newPartLabel(parts.length)}</span></button>
+      ${parts.length > 1 ? `<div class="m-part-acts"><button class="m-part-act" data-play>${songPlaying ? ICON.stop : ICON.play}<span>Song</span></button><button class="m-part-act" data-mp3>${ICON.share}<span>MP3</span></button></div>` : ''}`;
+    songBody.querySelector('.m-sheet-title b')!.textContent = rec.name;
+    const list = songBody.querySelector<HTMLDivElement>('.m-part-list')!;
+    for (const p of parts) {
+      const row = document.createElement('div');
+      row.className = 'm-sect' + (p.id === rec.id ? ' cur' : '');
+      row.dataset.id = p.id;
+      const grip = document.createElement('button');
+      grip.className = 'm-part-grip';
+      grip.innerHTML = ICON.grip;
+      grip.setAttribute('aria-label', 'Drag to move');
+      const label = document.createElement('button');
+      label.className = 'm-part-label';
+      label.textContent = p.part ?? 'Verse';
+      label.setAttribute('aria-label', `Part: ${label.textContent}. Tap to change`);
+      const main = document.createElement('button');
+      main.className = 'm-part-main';
+      main.textContent = fmt(p.trim ? p.trim.end - p.trim.start : p.durationSec);
+      main.setAttribute('aria-label', `Open the ${label.textContent}`);
+      row.append(grip, label, main);
+      list.appendChild(row);
+
+      label.addEventListener('click', () => {
+        const l = nextLabel(p.part ?? 'Verse');
+        p.part = l;
+        label.textContent = l;
+        label.setAttribute('aria-label', `Part: ${l}. Tap to change`);
+        if (p.id === rec.id) {
+          rec.part = l;
+          void quietSave(rec);
+          render();
+        } else void patchMeta(p.id, { part: l }).catch(() => undefined);
+      });
+      main.addEventListener('click', () => {
+        if (dx < -8) return;
+        if (p.id !== rec.id) void open(p.id);
+        else closeSheet(songSheet);
+      });
+
+      // Drag the grip up or down to move the part. (Its touches are kept from the sheet's swipe-to-close.)
+      for (const t of ['touchstart', 'touchmove', 'touchend'] as const) grip.addEventListener(t, (e) => e.stopPropagation(), { passive: true });
+      grip.addEventListener('pointerdown', (e) => {
+        if (parts.length < 2) return;
+        e.preventDefault();
+        try {
+          grip.setPointerCapture(e.pointerId);
+        } catch {
+          // The pointer is already gone: the drag still follows its moves while over the grip.
+        }
+        row.classList.add('lifted');
+        const before = [...list.children].map((r) => (r as HTMLElement).dataset.id ?? '');
+        const move = (ev: PointerEvent): void => {
+          const others = [...list.children].filter((r) => r !== row) as HTMLElement[];
+          const next = others.find((r) => {
+            const b = r.getBoundingClientRect();
+            return ev.clientY < b.top + b.height / 2;
+          });
+          if (next) {
+            if (row.nextSibling !== next) list.insertBefore(row, next);
+          } else if (list.lastChild !== row) list.appendChild(row);
+        };
+        const up = (): void => {
+          grip.removeEventListener('pointermove', move);
+          grip.removeEventListener('pointerup', up);
+          grip.removeEventListener('pointercancel', up);
+          row.classList.remove('lifted');
+          const ids = [...list.children].map((r) => (r as HTMLElement).dataset.id ?? '');
+          if (ids.join() !== before.join()) applyOrder(ids);
+        };
+        grip.addEventListener('pointermove', move);
+        grip.addEventListener('pointerup', up);
+        grip.addEventListener('pointercancel', up);
+      });
+
+      // Swipe a part left to delete it (a song keeps at least one).
+      let sx: { x: number; y: number; id: number } | null = null;
+      let dx = 0;
+      main.addEventListener('pointerdown', (e) => {
+        sx = parts.length > 1 ? { x: e.clientX, y: e.clientY, id: e.pointerId } : null;
+        dx = 0;
+      });
+      main.addEventListener('pointermove', (e) => {
+        if (!sx || e.pointerId !== sx.id) return;
+        const x = e.clientX - sx.x;
+        if (dx === 0 && Math.abs(e.clientY - sx.y) > Math.abs(x)) return void (sx = null);
+        dx = Math.min(0, x);
+        if (dx < -8) {
+          main.setPointerCapture(e.pointerId);
+          row.classList.add('dragging');
+          row.style.transform = `translateX(${dx}px)`;
+        }
+      });
+      const letGo = (): void => {
+        if (!sx) return;
+        sx = null;
+        row.classList.remove('dragging');
+        if (dx < -Math.min(110, row.offsetWidth * 0.3)) {
+          songMix = null;
+          void removeTake(row, [p.id], p.part ?? 'part', () => {
+            if (!songSheet.hidden) void loadSong().then(drawSong);
+          });
+        } else row.style.transform = '';
+        setTimeout(() => (dx = 0), 0);
+      };
+      main.addEventListener('pointerup', letGo);
+      main.addEventListener('pointercancel', letGo);
+    }
+    songBody.querySelector('[data-add]')?.addEventListener('click', () => void recordPart());
+    songBody.querySelector('[data-play]')?.addEventListener('click', () => void playSong());
+    songBody.querySelector('[data-mp3]')?.addEventListener('click', () => {
+      if (exporting || mixing) return;
+      if (!unlocked()) return void paywall('MP3 is in the full version');
+      stopPlayback();
+      closeSheet(songSheet);
+      exportAudio(fileName(rec.name), async (progress) => {
+        const mix = await mixSong(progress);
+        if (!mix) throw new Error('no parts to put together');
+        return mix.buf;
+      });
+    });
+    if (songPlaying) lightPart();
+  }
+
+  async function openSong(): Promise<void> {
+    if (!current) return;
+    await loadSong();
+    drawSong();
+    songSheet.hidden = false;
+  }
+  $<HTMLButtonElement>('m-parts').addEventListener('click', () => void openSong());
+  songSheet.addEventListener('click', (e) => {
+    if (e.target === songSheet) closeSheet(songSheet);
+  });
+
+  /**
+   * The whole song: every part rendered on its own whole bars, then laid end to end. The page works
+   * out one take at a time (its notes, chords, band), so it borrows itself for each part in turn.
+   */
+  async function mixSong(progress: (f: number) => void): Promise<{ buf: AudioBuffer; starts: number[] } | null> {
+    const home = current;
+    if (!home || songParts.length < 2) return null;
+    const recs = (await Promise.all(songParts.map((m) => (m.id === home.id ? home : loadRecording(m.id))))).filter((r): r is StoredRecording => !!r?.analysis);
+    const key = recs.map((r) => `${r.id}${snapOf(r).data}`).join('|');
+    if (songMix?.key === key) return songMix;
+    const keepCue = cue;
+    const jobs: { p: NonNullable<ReturnType<typeof playOptions>>; len: number }[] = [];
+    try {
+      for (const r of recs) {
+        current = r;
+        render();
+        const lp = loopSpan();
+        const p = lp ? playOptions(lp[0], lp) : null;
+        if (p && lp) jobs.push({ p, len: lp[1] - lp[0] });
+      }
+    } finally {
+      current = home;
+      cue = keepCue;
+      render();
+    }
+    if (!jobs.length) return null;
+    const out: { buf: AudioBuffer; len: number }[] = [];
+    for (const [i, j] of jobs.entries()) {
+      const buf = await player.render(j.p.samples, j.p.sampleRate, j.p.o, 1, (f) => progress((i + f) / jobs.length));
+      out.push({ buf, len: j.len });
+    }
+    const sr = out[0].buf.sampleRate;
+    const joined = joinParts(
+      out.map(({ buf, len }) => ({
+        channels: Array.from({ length: buf.numberOfChannels }, (_, c) => buf.getChannelData(c)),
+        lead: Math.round(0.05 * sr), // the render's bit of air before the first bar
+        len: Math.round(len * sr),
+      })),
+      Math.round(0.8 * sr),
+    );
+    const buf = new AudioBuffer({ numberOfChannels: joined.channels.length, length: joined.channels[0].length, sampleRate: sr });
+    joined.channels.forEach((d, c) => buf.copyToChannel(d as Float32Array<ArrayBuffer>, c));
+    songMix = { key, buf, starts: joined.starts.map((x) => x / sr) };
+    return songMix;
+  }
+
+  async function playSong(): Promise<void> {
+    if (mixing) return;
+    if (songPlaying) return stopPlayback();
+    stopPlayback();
+    const btn = songBody.querySelector<HTMLElement>('[data-play]');
+    mixing = true;
+    btn?.classList.add('busy');
+    try {
+      const mix = await mixSong((f) => btn?.style.setProperty('--p', f.toFixed(3)));
+      if (!mix) return;
+      await player.playBuffer(mix.buf);
+      songPlaying = true;
+      playBtn.innerHTML = ICON.stop;
+      playBtn.setAttribute('aria-label', 'Stop');
+      if (!songSheet.hidden) drawSong();
+    } catch (e) {
+      flashHint(`couldn't play the song: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      mixing = false;
+      btn?.classList.remove('busy');
+      btn?.style.removeProperty('--p');
+    }
+  }
+
+  /** While the song plays: the part you hear is lit. */
+  function lightPart(): void {
+    const mix = songMix;
+    if (!songPlaying || !mix || songSheet.hidden) {
+      songBody.querySelectorAll('.m-sect.now').forEach((r) => r.classList.remove('now'));
+      return;
+    }
+    const t = player.heardPosition;
+    let at = 0;
+    mix.starts.forEach((s, i) => (t >= s ? (at = i) : undefined));
+    songBody.querySelectorAll<HTMLElement>('.m-sect').forEach((r, i) => r.classList.toggle('now', i === at));
+    requestAnimationFrame(lightPart);
+  }
+
   // ---------- takes ----------
   async function openSheet(): Promise<void> {
     const takes = await listRecordings();
     listEl.innerHTML = takes.length ? '' : '<div class="m-empty">No ideas yet</div>';
-    for (const [idx, m] of takes.entries()) {
+    // A song of many parts is one row: its first part, and how many there are.
+    for (const [idx, g] of groupSongs(takes).entries()) {
+      const m = g[0];
+      const ids = g.map((r) => r.id);
       const s = effectiveSettings(m.analysis, m.overrides);
       const row = document.createElement('div');
-      row.className = 'm-take' + (m.id === current?.id ? ' cur' : '');
+      row.className = 'm-take' + (current && ids.includes(current.id) ? ' cur' : '');
       row.style.setProperty('--i', String(idx));
       const main = document.createElement('button');
       main.className = 'm-take-main';
       const b = document.createElement('b');
       b.textContent = m.name;
       const meta = document.createElement('span');
-      meta.textContent = m.analysis ? `${s.key?.name ?? '—'} · ${Math.round(s.bpm)} · ${fmt(m.durationSec)}` : fmt(m.durationSec);
+      const dur = fmt(g.reduce((t, r) => t + r.durationSec, 0));
+      meta.textContent = (g.length > 1 ? `${g.length} parts · ` : '') + (m.analysis ? `${s.key?.name ?? '—'} · ${Math.round(s.bpm)} · ${dur}` : dur);
       main.append(b, meta);
       main.addEventListener('click', () => void open(m.id));
       const del = document.createElement('button');
       del.className = 'm-take-del';
       del.textContent = '✕';
       del.setAttribute('aria-label', `Delete ${m.name}`);
-      del.addEventListener('click', () => void removeTake(row, m.id, m.name));
+      del.addEventListener('click', () => void removeTake(row, ids, m.name));
       // Swipe the row left to delete it.
       let sx: { x: number; y: number; id: number } | null = null;
       let dx = 0;
@@ -2394,7 +2780,7 @@ export function mountMobile(root: HTMLElement): void {
         if (!sx) return;
         sx = null;
         row.classList.remove('dragging');
-        if (dx < -Math.min(110, row.offsetWidth * 0.3)) void removeTake(row, m.id, m.name);
+        if (dx < -Math.min(110, row.offsetWidth * 0.3)) void removeTake(row, ids, m.name);
         else row.style.transform = '';
       };
       row.addEventListener('pointerup', letGo);
@@ -2409,23 +2795,29 @@ export function mountMobile(root: HTMLElement): void {
     sheet.hidden = false;
   }
   const goneBar = $<HTMLDivElement>('m-gone');
-  let goneTake: { rec: StoredRecording; timer: ReturnType<typeof setTimeout> } | null = null;
-  async function removeTake(row: HTMLElement, id: string, name: string): Promise<void> {
-    const rec = await loadRecording(id);
-    if (!rec) return;
+  let goneTake: { recs: StoredRecording[]; timer: ReturnType<typeof setTimeout>; after: () => void } | null = null;
+  /** Delete takes (a whole song, or one part of it), with a few seconds to undo it. `after` redraws the list they were in. */
+  async function removeTake(row: HTMLElement, ids: string[], name: string, after: () => void = () => void (sheet.hidden ? undefined : openSheet())): Promise<void> {
+    const recs = (await Promise.all(ids.map((id) => loadRecording(id)))).filter((r): r is StoredRecording => !!r);
+    if (!recs.length) return;
     row.classList.add('leaving');
     row.style.transform = 'translateX(-110%)';
-    await deleteRecording(id);
-    if (current?.id === id) {
+    for (const r of recs) await deleteRecording(r.id);
+    if (current && ids.includes(current.id)) {
       stopPlayback();
+      // A part of a song went: the song stays open on the part before it (or the next).
+      const at = songParts.findIndex((p) => p.id === current?.id);
+      const rest = songParts.filter((p) => !ids.includes(p.id));
       current = null;
-      setView('idle');
-    }
+      songParts = [];
+      if (rest.length) void open(rest[Math.max(0, Math.min(rest.length - 1, at - 1))].id, false);
+      else setView('idle');
+    } else songParts = songParts.filter((p) => !ids.includes(p.id));
     if (goneTake) clearTimeout(goneTake.timer);
-    goneTake = { rec, timer: setTimeout(() => ((goneTake = null), (goneBar.hidden = true)), 6000) };
+    goneTake = { recs, after, timer: setTimeout(() => ((goneTake = null), (goneBar.hidden = true)), 6000) };
     $<HTMLSpanElement>('m-gone-name').textContent = `Deleted ${name}`;
     goneBar.hidden = false;
-    setTimeout(() => void (sheet.hidden ? undefined : openSheet()), 260);
+    setTimeout(after, 260);
   }
   $<HTMLButtonElement>('m-gone-undo').addEventListener('click', () => {
     const g = goneTake;
@@ -2433,16 +2825,26 @@ export function mountMobile(root: HTMLElement): void {
     clearTimeout(g.timer);
     goneTake = null;
     goneBar.hidden = true;
-    void storeRecording(g.rec).then(() => (sheet.hidden ? undefined : openSheet()));
+    void Promise.all(g.recs.map((r) => storeRecording(r)))
+      .then(() => loadSong())
+      .then(() => {
+        render();
+        g.after();
+      });
   });
 
-  async function open(id: string): Promise<void> {
-    closeSheet(sheet);
+  async function open(id: string, close = true): Promise<void> {
+    if (close) {
+      closeSheet(sheet);
+      closeSheet(songSheet);
+    }
     stopPlayback();
     const rec = await loadRecording(id);
     if (!rec) return;
     current = rec;
+    pendingPart = null;
     cue = 0;
+    await loadSong();
     if (!rec.analysis) await analyze('normal');
     else {
       setView('result');

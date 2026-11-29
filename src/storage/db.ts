@@ -91,6 +91,16 @@ export async function loadRecording(id: string): Promise<StoredRecording | null>
   return { ...rest, samples: audio.samples, ...(audio.layers?.length ? { layers: audio.layers } : {}) };
 }
 
+/** Change a few fields of a take without touching (or loading) its audio. */
+export async function patchMeta(id: string, patch: Partial<RecordingMeta>): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction(META, 'readwrite');
+  const store = tx.objectStore(META);
+  const meta = await request(store.get(id) as IDBRequest<RecordingMeta | undefined>);
+  if (meta) store.put({ ...meta, ...patch });
+  await done(tx);
+}
+
 export async function deleteRecording(id: string): Promise<void> {
   const db = await openDb();
   const tx = db.transaction([META, AUDIO], 'readwrite');
