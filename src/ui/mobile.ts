@@ -1128,6 +1128,8 @@ export function mountMobile(root: HTMLElement): void {
   let trimDrag: { end: 'start' | 'end'; t: number } | null = null;
   /** A tap on empty melody: the cue goes there when the finger lifts (unless it was a swipe). */
   let pendingCue: number | null = null;
+  /** A tap on a chord name: it changes when the finger lifts (unless it was a swipe). */
+  let pendingChord: number | null = null;
 
   function take(): StoredRecording | null {
     const rec0 = current;
@@ -1894,11 +1896,14 @@ export function mountMobile(root: HTMLElement): void {
       if (xx > g.W || xx + w < 0) continue;
       const now = pos >= ch.start && pos < ch.start + ch.duration;
       const lit = wandLit.has(chords.indexOf(ch)) ? Math.max(0, 1 - (performance.now() - wandAt) / 900) : 0;
-      // No names here (they live in Settings): only a glow on the ones the wand just changed.
-      void now;
-      if (lit <= 0) continue;
-      c.fillStyle = `hsl(${hue(ch.root)} ${sat(55)}% 60% / ${0.4 * lit})`;
+      c.fillStyle = `hsl(${hue(ch.root)} ${sat(55)}% 60% / ${(now ? 0.2 : 0.07) + 0.4 * lit})`;
       c.fillRect(xx, 0, w, g.H);
+      c.fillStyle = col.faint;
+      c.fillRect(Math.round(xx), 0, 1, g.H);
+      // The chord's name along the top: tap it for the next chord that fits there.
+      c.font = `700 ${(15 + 4 * lit).toFixed(1)}px system-ui, sans-serif`;
+      c.fillStyle = `hsl(${hue(ch.root)} ${sat(80)}% 84%)`;
+      c.fillText(ch.name, Math.max(6, xx + 7), HEAD / 2, Math.max(12, w - 10));
     }
 
     // The pulse: a small tick on every beat along the bottom, taller on each bar's one.
@@ -2095,6 +2100,20 @@ export function mountMobile(root: HTMLElement): void {
     current.editedNotes[i] = { ...n, midi, cents: 0 };
     refresh();
   }
+  /**
+   * Swap a chord for the next one that makes sense under that stretch of melody:
+   * the best fits first (relative minor / major, subdominant, dominant, then
+   * borrowed colours), round and round back to where it started.
+   */
+  function nextChord(ci: number): void {
+    const c = chords[ci];
+    const list = c ? choicesFor(c).slice(0, 6) : [];
+    if (!c || list.length < 2) return;
+    const exact = list.findIndex((x) => x.root === c.root && x.quality === c.quality);
+    const at = exact >= 0 ? exact : list.findIndex((x) => x.root === c.root);
+    const next = list[(at + 1) % list.length];
+    setChord(ci, next.root, next.quality);
+  }
   function hear(i: number, midi: number): void {
     const s = settings();
     tapInfo = { i, midi, until: performance.now() + 2500 };
@@ -2109,6 +2128,12 @@ export function mountMobile(root: HTMLElement): void {
     const g = geometry();
     const t = g.t(e.clientX - r.left);
     const y = e.clientY - r.top;
+    // The chord names along the top: the next chord when the finger lifts (unless it was a swipe).
+    if (y < HEAD) {
+      const ci = chords.findIndex((ch) => t >= ch.start && t < ch.start + ch.duration);
+      if (ci >= 0) pendingChord = ci;
+      return;
+    }
     // A trim handle (they win over notes: they sit at the very ends).
     {
       const dur0 = current.samples.length / current.sampleRate;
@@ -2167,6 +2192,12 @@ export function mountMobile(root: HTMLElement): void {
     draw();
   });
   canvas.addEventListener('pointerup', () => {
+    if (pendingChord !== null) {
+      const ci = pendingChord;
+      pendingChord = null;
+      nextChord(ci);
+      return;
+    }
     if (pendingCue !== null) {
       const t = pendingCue;
       pendingCue = null;
@@ -2200,6 +2231,7 @@ export function mountMobile(root: HTMLElement): void {
     }
   });
   canvas.addEventListener('pointercancel', () => {
+    pendingChord = null;
     pendingCue = null;
     trimDrag = null;
     drag = null;
@@ -2870,6 +2902,7 @@ export function mountMobile(root: HTMLElement): void {
       sw.on = true;
       drag = null;
       pendingCue = null;
+      pendingChord = null;
     }
     sw.dx = dx;
     const target = onPlus ? plusEl : canvas;
