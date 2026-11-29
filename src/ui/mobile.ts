@@ -2632,7 +2632,10 @@ export function mountMobile(root: HTMLElement): void {
     for (const x of songPlan?.parts ?? []) if (t >= x.start) q = x;
     return q;
   }
+  /** Bumped on every stop: a song start still waiting on its render then knows to let go. */
+  let songGen = 0;
   function stopPlayback(): void {
+    songGen++;
     player.stop();
     if (songPlaying) {
       songPlaying = false;
@@ -3066,8 +3069,11 @@ export function mountMobile(root: HTMLElement): void {
       // The band (and the melody synth, the rain) on one stem; the voice (and what is sung over it,
       // its room and echo) on the other, without a second crackle.
       const o = p.o;
-      const band = await player.render(p.samples, p.sampleRate, { ...o, voice: false, layers: [], voiceLevel: 1, bandLevel: 1 }, 1, progress && ((f) => progress(f * 0.85)));
-      const voice = await player.render(p.samples, p.sampleRate, { ...o, drums: [], chords: [], comp: [], bass: [], notes: [], rain: false, crackle: false, voiceLevel: 1, bandLevel: 1 }, 1, progress && ((f) => progress(0.85 + f * 0.15)));
+      // Both at once: each file renders on its own thread.
+      const [band, voice] = await Promise.all([
+        player.render(p.samples, p.sampleRate, { ...o, voice: false, layers: [], voiceLevel: 1, bandLevel: 1 }, 1, progress),
+        player.render(p.samples, p.sampleRate, { ...o, drums: [], chords: [], comp: [], bass: [], notes: [], rain: false, crackle: false, voiceLevel: 1, bandLevel: 1 }, 1),
+      ]);
       partRenders.set(r.id, { key, voice, band, len: lp[1] - lp[0], from: lp[0] });
     });
     renderLock = job.catch(() => undefined);
@@ -3160,6 +3166,8 @@ export function mountMobile(root: HTMLElement): void {
     let recs: StoredRecording[] = [];
     let plan: { parts: SongPart[] } | null = null;
     let t = 0;
+    const gen = songGen;
+    let live = false;
     const add = (r: StoredRecording): boolean => {
       const x = partRenders.get(r.id);
       if (!plan || songPlan !== plan || !x) return false;
@@ -3174,18 +3182,30 @@ export function mountMobile(root: HTMLElement): void {
       const metas = songParts.slice(at);
       recs = (await Promise.all(metas.map((m) => (m.id === home.id ? home : getTake(m.id))))).filter((r): r is StoredRecording => !!r?.analysis);
       if (!recs.length) return;
-      await renderPart(recs[0], show);
-      if (current !== home) return;
-      await player.startChain();
-      plan = { parts: [] };
-      songPlan = plan;
-      if (!add(recs[0])) return;
-      songPlaying = true;
-      playBtn.innerHTML = ICON.stop;
-      playBtn.setAttribute('aria-label', 'Stop');
-      if (!songSheet.hidden) drawSong();
-      follow();
-      requestAnimationFrame(songScroll);
+      const lp = loopSpan();
+      const p = lp ? playOptions(Math.max(0, lp[0] - 0.05), null) : null;
+      if (recs[0] === home && partRenders.get(home.id)?.key !== renderKeyOf(home) && p) {
+        // Not rendered yet: the part starts at once, live, as a take does; it goes over to its
+        // render (and the song carries on after it) as soon as that is ready.
+        await player.play(p.samples, p.sampleRate, p.o);
+        live = true;
+        playBtn.innerHTML = ICON.stop;
+        playBtn.setAttribute('aria-label', 'Stop');
+        follow();
+      } else {
+        await renderPart(recs[0], show);
+        if (current !== home) return;
+        await player.startChain();
+        plan = { parts: [] };
+        songPlan = plan;
+        if (!add(recs[0])) return;
+        songPlaying = true;
+        playBtn.innerHTML = ICON.stop;
+        playBtn.setAttribute('aria-label', 'Stop');
+        if (!songSheet.hidden) drawSong();
+        follow();
+        requestAnimationFrame(songScroll);
+      }
     } catch (e) {
       flashHint(`couldn't play the song: ${e instanceof Error ? e.message : String(e)}`);
       return;
@@ -3196,6 +3216,25 @@ export function mountMobile(root: HTMLElement): void {
       playBtn.style.removeProperty('--p');
       btn?.classList.remove('busy');
       btn?.style.removeProperty('--p');
+    }
+    if (live) {
+      // The render the live start is waiting for (again, if something changed while it rendered).
+      for (;;) {
+        await renderPart(home).catch(() => undefined);
+        if (gen !== songGen || !player.playing || songPlaying || current !== home) return;
+        if (partRenders.get(home.id)?.key === renderKeyOf(home)) break;
+      }
+      const x = partRenders.get(home.id);
+      if (!x) return;
+      plan = { parts: [] };
+      songPlan = plan;
+      const start = player.handoff(x, 0.05, x.from, levels(home.balance));
+      if (start === null) return void (songPlan = null);
+      plan.parts.push({ id: home.id, start, from: x.from, len: x.len });
+      t = start + x.len;
+      songPlaying = true;
+      if (!songSheet.hidden) drawSong();
+      requestAnimationFrame(songScroll);
     }
     // The rest, one after another while the song plays.
     for (const r of recs.slice(1)) {

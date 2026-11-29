@@ -873,44 +873,8 @@ export class Player {
     const X = 0.12; // the crossfade
     const at = ctx.currentTime + 0.06;
     const pos = this.positionAt(at);
-    // The old chain: faded out from `at`, then let go.
-    const old = { master: this.master, segments: this.segments, crackle: this.crackle, rain: this.rainNow };
-    if (old.master) {
-      old.master.fade.gain.setValueAtTime(1, at);
-      old.master.fade.gain.linearRampToValueAtTime(0, at + X);
-    }
-    if (old.rain) {
-      old.rain.gain.gain.setTargetAtTime(0, at, 0.1);
-      if (old.rain.off) clearTimeout(old.rain.off);
-    }
-    this.rainNow = null;
-    setTimeout(() => {
-      for (const seg of old.segments) for (const n of seg.nodes) {
-        try {
-          n.stop();
-        } catch {
-          /* already stopped */
-        }
-        n.disconnect();
-      }
-      for (const n of [old.crackle?.src, old.rain?.src]) {
-        try {
-          n?.stop();
-        } catch {
-          /* already stopped */
-        }
-        n?.disconnect();
-      }
-      for (const o of old.master?.oscs ?? []) o.stop();
-      old.master?.fade.disconnect();
-    }, (at - ctx.currentTime + X + 0.3) * 1000);
+    this.retire(ctx, at, X);
     // The new chain, faded in over the same moment.
-    this.master = null;
-    this.fx = null;
-    this.shared = null;
-    this.voiceIn = null;
-    this.crackle = null;
-    this.segments = [];
     this.samples = samples;
     this.sampleRate = sampleRate;
     this.opts = o;
@@ -943,6 +907,75 @@ export class Player {
         this.onEnded?.();
       }, (this.duration - from + at - ctx.currentTime) * 1000 + 100);
     }
+  }
+
+  /**
+   * What plays live now fades out from `at` over `X` s and is let go: its whole chain (master,
+   * effects, crackle, rain) and every queued sound. The player is left empty for what comes next.
+   */
+  private retire(ctx: AudioContext, at: number, X: number): void {
+    const old = { master: this.master, segments: this.segments, crackle: this.crackle, rain: this.rainNow };
+    if (old.master) {
+      old.master.fade.gain.setValueAtTime(1, at);
+      old.master.fade.gain.linearRampToValueAtTime(0, at + X);
+    }
+    if (old.rain) {
+      old.rain.gain.gain.setTargetAtTime(0, at, 0.1);
+      if (old.rain.off) clearTimeout(old.rain.off);
+    }
+    this.rainNow = null;
+    setTimeout(() => {
+      for (const seg of old.segments) for (const n of seg.nodes) {
+        try {
+          n.stop();
+        } catch {
+          /* already stopped */
+        }
+        n.disconnect();
+      }
+      for (const n of [old.crackle?.src, old.rain?.src]) {
+        try {
+          n?.stop();
+        } catch {
+          /* already stopped */
+        }
+        n?.disconnect();
+      }
+      for (const o of old.master?.oscs ?? []) o.stop();
+      old.master?.fade.disconnect();
+    }, (at - ctx.currentTime + X + 0.3) * 1000);
+    this.master = null;
+    this.fx = null;
+    this.shared = null;
+    this.voiceIn = null;
+    this.crackle = null;
+    this.segments = [];
+  }
+
+  /**
+   * A song starts at once: its first part plays live (as a take does) while it is rendered; then
+   * this carries it on from the very same place out of its rendered stems, crossfaded, as the
+   * song's first part (the others follow with chainPart). The stems' bars start at take time
+   * `from`, after `lead` s of air. Returns the song time they start at (null: not playing, or the
+   * part is as good as over).
+   */
+  handoff(stems: { voice: AudioBuffer; band: AudioBuffer }, lead: number, from: number, levels: { voice: number; band: number }): number | null {
+    const ctx = this.ctx;
+    if (!ctx || !this.playing || this.chain) return null;
+    const X = 0.12;
+    const at = ctx.currentTime + 0.06;
+    const off = Math.max(0, lead + this.positionAt(at) - from);
+    if (off >= Math.min(stems.voice.duration, stems.band.duration) - 0.5) return null;
+    this.retire(ctx, at, X);
+    if (this.endTimer) clearTimeout(this.endTimer);
+    this.endTimer = null;
+    this.cursor = null;
+    this.looping = null;
+    // Song time 0 is where the stems begin, so the part's bars are at song time `lead`.
+    const t0 = at - off;
+    this.chain = { t0, last: null, parts: [] };
+    this.segments = [{ start: 0, end: 0, at: t0, nodes: [] }];
+    return this.chainPart(stems, lead, lead, 0, levels, { at, X });
   }
 
   /** Play something already rendered (a whole song) from `from` seconds: straight out, `position` follows it. */
@@ -987,14 +1020,27 @@ export class Player {
    * fades away under it over `fade` s. A part that comes too late starts as soon as it can.
    * Returns the song time its bars really start at (null: the song has stopped).
    */
-  chainPart(stems: { voice: AudioBuffer; band: AudioBuffer }, lead: number, at: number, fade: number, levels: { voice: number; band: number }): number | null {
+  chainPart(
+    stems: { voice: AudioBuffer; band: AudioBuffer },
+    lead: number,
+    at: number,
+    fade: number,
+    levels: { voice: number; band: number },
+    enter?: { at: number; X: number },
+  ): number | null {
     const ctx = this.ctx;
     const c = this.chain;
     const seg = this.segments[0];
     if (!ctx || !c || !this.playing || !seg) return null;
-    const start = Math.max(at, ctx.currentTime + 0.03 - c.t0 + lead);
+    const start = enter ? at : Math.max(at, ctx.currentTime + 0.03 - c.t0 + lead);
     const part = ctx.createGain();
     part.connect(ctx.destination);
+    if (enter) {
+      // Coming in part-way (handoff): faded in over what it takes over from.
+      part.gain.setValueAtTime(0, ctx.currentTime);
+      part.gain.setValueAtTime(0, enter.at);
+      part.gain.linearRampToValueAtTime(1, enter.at + enter.X);
+    }
     const gains = { voice: ctx.createGain(), band: ctx.createGain() };
     const srcs: AudioBufferSourceNode[] = [];
     let len = 0;
@@ -1003,7 +1049,9 @@ export class Player {
       src.buffer = stems[k];
       gains[k].gain.value = Math.max(0, Math.min(1.5, levels[k]));
       src.connect(gains[k]).connect(part);
-      src.start(c.t0 + start - lead);
+      const begin = c.t0 + start - lead;
+      if (enter) src.start(enter.at, Math.max(0, enter.at - begin));
+      else src.start(begin);
       seg.nodes.push(src);
       srcs.push(src);
       len = Math.max(len, stems[k].duration);
