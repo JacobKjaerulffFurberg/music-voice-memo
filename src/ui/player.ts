@@ -43,6 +43,8 @@ export interface PlayOptions {
   from: number;
   click: boolean;
   voice: boolean;
+  /** How loud the recorded voice (and what is sung over it) is, 1 = as recorded. */
+  voiceLevel?: number;
   /** Detected notes rendered with a simple synth. */
   notes: PlayNote[];
   /** Pitch offset applied to the synth so it sits in tune with the recording. */
@@ -665,7 +667,7 @@ export class Player {
       this.voiceTone.low.frequency.setValueAtTime(fx === 2 ? 2600 : 20000, t);
       this.voiceTone.high.Q.value = this.voiceTone.low.Q.value = fx === 2 ? 1.1 : 0.707;
       this.voiceTone.grit.curve = fx === 2 ? VOICE_GRIT : null;
-      this.voiceTone.gain.gain.setValueAtTime(fx === 2 ? 1.05 : 1.2, t);
+      this.voiceTone.gain.gain.setValueAtTime((fx === 2 ? 1.05 : 1.2) * Math.max(0, Math.min(1.5, o.voiceLevel ?? 1)), t);
     }
     if (this.voiceEcho) {
       // Three quarters of a (relaxed) beat: the repeats fall between the words, in time.

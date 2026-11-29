@@ -1297,6 +1297,7 @@ body::after {
 
 /* Chill: on the other corner of the melody from the wand. Fewer chord changes per tap. */
 .m-chill,
+.m-swing,
 .m-vfx,
 .m-tune {
   position: absolute;
@@ -1353,11 +1354,13 @@ body::after {
   height: 22px;
 }
 .m-chill .m-pips,
+.m-swing .m-pips,
 .m-tune .m-pips {
   display: flex;
   gap: 3px;
 }
 .m-chill .m-pips i,
+.m-swing .m-pips i,
 .m-tune .m-pips i {
   width: 5px;
   height: 5px;
@@ -1365,6 +1368,7 @@ body::after {
   background: color-mix(in srgb, var(--fg) 22%, transparent);
 }
 .m-chill .m-pips i.hot,
+.m-swing .m-pips i.hot,
 .m-tune .m-pips i.hot {
   background: var(--note);
 }
@@ -1373,6 +1377,7 @@ body::after {
   background: color-mix(in srgb, var(--note) 22%, var(--surface-2));
 }
 .m-chill:active,
+.m-swing:active,
 .m-tune:active {
   transform: scale(0.94);
 }
@@ -2341,4 +2346,73 @@ body {
 }
 .m-snap.off {
   opacity: 0.4;
+}
+
+/* Swing: right above the chill cup (the groove pair), clear of the part pager. */
+.m-swing {
+  bottom: 70px;
+  color: var(--keys);
+}
+.m-swing.off {
+  opacity: 0.4;
+}
+.m-swing svg {
+  width: 24px;
+  height: 24px;
+}
+/* Voice against band: a word at each end. */
+.m-bal {
+  grid-auto-columns: auto 1fr auto;
+}
+/* The overview: each part has its own fader under it, like a channel on a desk. */
+.m-sect {
+  flex-wrap: wrap;
+}
+.m-sect-mix {
+  flex-basis: 100%;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px 8px 48px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.m-sect-mix input {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 24px;
+  margin: 0;
+  background: transparent;
+  touch-action: pan-y;
+}
+.m-sect-mix input::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--surface-2);
+}
+.m-sect.cur .m-sect-mix input::-webkit-slider-runnable-track {
+  background: var(--surface);
+}
+.m-sect-mix input::-moz-range-track {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--surface-2);
+}
+.m-sect-mix input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -6.5px;
+  border-radius: 50%;
+  background: var(--note);
+  border: 0;
+}
+.m-sect-mix input::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--note);
+  border: 0;
 }

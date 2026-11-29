@@ -108,11 +108,12 @@ export function grooveTempo(genre: Genre, bpm: number): number {
   return t;
 }
 
-export function grooveDrums(genre: Genre, bpm: number, firstBeatSec: number, endSec: number, feel = 1): DrumHit[] {
+/** `swing`: where the off-beat 8th falls in its beat (lo-fi and dream only): 0.5 straight … 0.66 a triplet. */
+export function grooveDrums(genre: Genre, bpm: number, firstBeatSec: number, endSec: number, feel = 1, swing = 0.6): DrumHit[] {
   // Dream keeps time quietly: the sparsest lo-fi beat, softer.
-  if (genre === 'dream') return lofiDrums(bpm, firstBeatSec, endSec, 0).map((h) => ({ ...h, velocity: h.velocity * 0.6 }));
+  if (genre === 'dream') return lofiDrums(bpm, firstBeatSec, endSec, 0, swing).map((h) => ({ ...h, velocity: h.velocity * 0.6 }));
   if (genre === 'bossa') return bossaDrums(bpm, firstBeatSec, endSec, feel);
-  return genre === 'latin' ? latinDrums(bpm, firstBeatSec, endSec, feel) : lofiDrums(bpm, firstBeatSec, endSec, feel);
+  return genre === 'latin' ? latinDrums(bpm, firstBeatSec, endSec, feel) : lofiDrums(bpm, firstBeatSec, endSec, feel, swing);
 }
 
 /** 3-2 son clave, in 16ths of the groove bar. */

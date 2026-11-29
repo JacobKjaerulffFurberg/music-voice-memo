@@ -25,6 +25,7 @@ import { beatPulse, buzzLevel, setBuzzLevel } from '../haptics';
 import { appendDraft, clearDraft, deleteRecording, listRecordings, loadRecording, patchMeta, saveRecording as storeRecording, takeDraft, type RecordingMeta } from '../storage/db';
 import { nudge, partEnergy, withJoins } from '../music/sections';
 import { mountBackdrop } from './backdrop';
+import { clickDelay, lockedFirstBeat, perfAt } from '../audio/latency';
 import { groupSongs, ideaCount, joinParts, newPartLabel, nextLabel, partAt, partsOf, restAt, songOf } from '../song';
 import { Player, type PlayOptions } from './player';
 import { hardTune, tuneVoice } from '../music/tune';
@@ -62,6 +63,7 @@ const ICON = {
   parts: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3.5" width="16" height="5" rx="1.6"/><rect x="4" y="10.5" width="16" height="5" rx="1.6"/><path d="M12 17.5v4M10 19.5h4"/></svg>',
   plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
   grip: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="7" r="1.5"/><circle cx="15" cy="7" r="1.5"/><circle cx="9" cy="12" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="9" cy="17" r="1.5"/><circle cx="15" cy="17" r="1.5"/></svg>',
+  swing: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="4.5" cy="16" r="2.1"/><circle cx="13" cy="16" r="2.1"/><circle cx="19.5" cy="16" r="2.1"/><path d="M4.5 10.5q4.25-5 8.5 0q3.25-3.6 6.5 0" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
   cup: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h13v4a6 6 0 0 1-6 6H10a6 6 0 0 1-6-6z"/><path d="M17 11h1.5a2.5 2.5 0 0 1 0 5H16.5"/><path d="M8 3c-.6 1 .6 2 0 3M12 3c-.6 1 .6 2 0 3"/></svg>',
 };
 
@@ -96,6 +98,7 @@ const TEMPLATE = `
       <button class="m-tune" id="m-tune" aria-label="Auto-tune">${ICON.tune}<span class="m-pips" id="m-tune-pips"></span></button>
       <button class="m-vfx" id="m-vfx" aria-label="Voice effects">${ICON.sparkle}<span class="m-pips" id="m-vfx-pips"></span></button>
       <button class="m-chill" id="m-chill" aria-label="Chill the chords">${ICON.cup}<span class="m-pips" id="m-chill-pips"></span></button>
+      <button class="m-swing" id="m-swing" aria-label="Swing">${ICON.swing}<span class="m-pips" id="m-swing-pips"></span></button>
       <button class="m-wand" id="m-wand" aria-label="Magic wand: a new take on the whole beat">${ICON.wand}</button>
       <div class="m-pager" id="m-pager"></div>
       <div class="m-toast" id="m-toast" aria-live="polite"></div>
@@ -165,8 +168,10 @@ const TEMPLATE = `
         <button class="m-toggle" id="t-voice" aria-pressed="true">Voice</button>
         <button class="m-toggle" id="t-rain" aria-pressed="false">Rain</button>
       </div>
+      <label class="m-track m-dust m-bal"><span>Voice</span><input type="range" id="m-balance" min="0" max="100" step="1" aria-label="Voice against band"><span>Band</span></label>
       <label class="m-track m-dust"><span>Dust</span><input type="range" id="m-dust" min="0" max="100" step="1" aria-label="Dust"></label>
       <p class="m-sub">Phone</p>
+      <div class="m-track"><button class="m-toggle" id="m-timing" aria-label="Check timing: plays a few clicks and listens for them, so takes land on the beat">Check timing</button></div>
       <label class="m-track m-dust"><span>Beat buzz</span><input type="range" id="m-buzz" min="0" max="100" step="1" aria-label="How strongly the phone buzzes on the beat while you record"></label>
       <div class="m-track m-upd">
         <span class="m-ver" id="m-ver"></span>
@@ -364,6 +369,31 @@ export function mountMobile(root: HTMLElement): void {
   // How far the singing is pulled onto the beat (with the drums on): as sung … right on it.
   const SNAP = ['as sung', 'a little', 'mostly', 'right on it'];
   const SNAP_PULL = [0, 0.35, 0.7, 1];
+  // Swing: where the off-beat falls (lo-fi and dream drums). Song-wide, like the rest of the band.
+  const SWING = [0.5, 0.55, 0.6, 0.66];
+  const SWING_WORDS = ['straight', 'a touch', 'lazy', 'heavy'];
+  const swingOf = (r: StoredRecording | null): number => Math.max(0, Math.min(3, r?.swing ?? 2));
+  $<HTMLButtonElement>('m-swing').addEventListener('click', () => {
+    if (!current) return;
+    current.swing = (swingOf(current) + 1) % 4;
+    flashHint(`swing: ${SWING_WORDS[current.swing]}`);
+    refresh();
+  });
+  // The voice against the band: 50 is even; towards Voice the band steps back, and the other way.
+  const balanceOf = (b: number | undefined): number => Math.max(0, Math.min(100, Math.round(b ?? 50)));
+  const levels = (b: number | undefined): { voice: number; band: number } => {
+    const x = (balanceOf(b) - 50) / 50; // -1 all voice … 1 all band
+    return { voice: x > 0 ? 1 - 0.8 * x : 1 + 0.2 * -x, band: x < 0 ? 1 - 0.8 * -x : 1 + 0.2 * x };
+  };
+  /** A slider let go near the middle sits in the middle. */
+  const settleBalance = (v: number): number => (Math.abs(v - 50) <= 4 ? 50 : v);
+  const balanceEl = $<HTMLInputElement>('m-balance');
+  balanceEl.addEventListener('change', () => {
+    if (!current) return;
+    current.balance = settleBalance(Number(balanceEl.value));
+    balanceEl.value = String(current.balance);
+    refresh();
+  });
   const snapOfRec = (r: StoredRecording | null): number => Math.max(0, Math.min(3, r?.snap ?? 3));
   $<HTMLButtonElement>('m-snap').addEventListener('click', () => {
     if (!current) return;
@@ -802,7 +832,10 @@ export function mountMobile(root: HTMLElement): void {
       }
       return;
     }
-    const { samples, sampleRate } = await recorder.stop();
+    const { samples, sampleRate, startPerf } = await recorder.stop();
+    // The take's grid, from the count-in (when there was one) and the measured delay.
+    const locked = lock && startPerf !== null ? { bpm: 60 / lock.beat, first: lockedFirstBeat(lock.barPerf, delayMs(), startPerf, lock.beat) } : null;
+    lock = null;
     const wasCut = cutOff;
     cutOff = false;
     const at = draftAt;
@@ -851,8 +884,11 @@ export function mountMobile(root: HTMLElement): void {
       // On the song's grid and in its key, so the parts follow on from each other.
       const o = current.overrides;
       o.bpm = part.bpm;
-      const fb = fitGridAtBpm(onsetsFromNotes(current.analysis.notes), part.bpm);
-      if (fb !== null) {
+      const fb = locked ? locked.first : fitGridAtBpm(onsetsFromNotes(current.analysis.notes), part.bpm);
+      if (locked) {
+        o.firstBeatMs = Math.round(locked.first * 1000);
+        o.firstBeatAuto = false;
+      } else if (fb !== null) {
         o.firstBeatMs = Math.round(fb * 1000);
         o.firstBeatAuto = true;
       }
@@ -866,13 +902,13 @@ export function mountMobile(root: HTMLElement): void {
       render();
       land();
     } else if (bpm && current?.analysis) {
-      // The tap is a hint: the tempo is read from the singing, near what was tapped.
-      const t = tempoNearHint(onsetsFromNotes(current.analysis.notes), bpm);
+      // Beat lock: the tempo tapped and the bar line of the count-in. Without it, read from the singing.
+      const t = locked ? { bpm: locked.bpm, firstBeat: locked.first } : tempoNearHint(onsetsFromNotes(current.analysis.notes), bpm);
       current.overrides.bpm = t.bpm;
       current.tapBpm = bpm;
       if (t.firstBeat !== null) {
         current.overrides.firstBeatMs = Math.round(t.firstBeat * 1000);
-        current.overrides.firstBeatAuto = true;
+        current.overrides.firstBeatAuto = !locked;
       }
       await saveRecording(current, false).catch(() => undefined);
       render();
@@ -882,7 +918,7 @@ export function mountMobile(root: HTMLElement): void {
   }
   // ---------- tap tempo + count-in ----------
   // Four taps on "tap tempo" set the beat; four clicks follow at that tempo, and recording starts on
-  // the next beat. The tap is then a hint: the take's tempo is read from the singing near it.
+  // the next beat. That count-in is the take's grid (beat lock); without one, it is read from the singing.
   const tapBtn = $<HTMLButtonElement>('m-tap');
   const tapDots = [...$<HTMLElement>('m-tap-dots').querySelectorAll('i')];
   const tapLabel = $<HTMLElement>('m-tap-label');
@@ -893,6 +929,8 @@ export function mountMobile(root: HTMLElement): void {
   let tappedBpm: number | null = null;
   /** The beat the taps set, on clickCtx's clock: the dots keep it while recording. */
   let pulse: { t0: number; beat: number } | null = null;
+  /** Beat lock: the bar line the take starts on, as heard (page clock, ms), from the count-in. */
+  let lock: { barPerf: number; beat: number } | null = null;
   /**
    * How long after it is scheduled a click comes out of the speaker. The buzz, the ring, the dots
    * and the beat lines all follow the click as it is heard, not as it is scheduled.
@@ -967,6 +1005,7 @@ export function mountMobile(root: HTMLElement): void {
     tapBtn.classList.add('beat');
   }
   function resetTap(): void {
+    lock = null;
     countIn.forEach((t) => clearTimeout(t));
     countIn = [];
     taps = [];
@@ -1008,6 +1047,8 @@ export function mountMobile(root: HTMLElement): void {
     const t0 = taps[taps.length - 1];
     taps = [];
     pulse = { t0, beat };
+    // Recording starts on the bar line after the four clicks: that is where the take's grid is.
+    lock = { barPerf: perfAt(clickCtx, t0 + 5 * beat), beat };
     // Four clicks, then record on the beat after.
     for (let k = 1; k <= 5; k++) {
       const at = t0 + k * beat;
@@ -1030,6 +1071,66 @@ export function mountMobile(root: HTMLElement): void {
     }
     armBuzz();
   });
+
+  // ---------- beat lock: the timing check ----------
+  // Plays six clicks and listens for them through the mic: how long after a click is heard it
+  // shows up in a recording. Kept on the phone; takes are then laid on the count-in's grid.
+  const timingBtn = $<HTMLButtonElement>('m-timing');
+  const DELAY_KEY = 'hum-delay-ms';
+  function storedDelay(): number | null {
+    try {
+      const v = Number(localStorage.getItem(DELAY_KEY));
+      return Number.isFinite(v) && v > 0 ? v : null;
+    } catch {
+      return null;
+    }
+  }
+  function delayMs(): number {
+    return storedDelay() ?? recorder.delayGuessMs;
+  }
+  function paintTiming(): void {
+    const d = storedDelay();
+    timingBtn.textContent = d === null ? 'Check timing' : `Timing · ${Math.round(d)} ms`;
+  }
+  paintTiming();
+  let checking = false;
+  timingBtn.addEventListener('click', () => void checkTiming());
+  async function checkTiming(): Promise<void> {
+    if (checking || recorder.isRecording) return;
+    checking = true;
+    stopPlayback();
+    timingBtn.textContent = 'Listening…';
+    timingBtn.classList.add('busy');
+    try {
+      clickCtx ??= new AudioContext({ latencyHint: 'interactive' });
+      await clickCtx.resume();
+      await recorder.start();
+      const t0 = clickCtx.currentTime + 0.5;
+      const heard: number[] = [];
+      for (let k = 0; k < 6; k++) {
+        click(t0 + k * 0.6, true);
+        heard.push(perfAt(clickCtx, t0 + k * 0.6));
+      }
+      await new Promise((r) => setTimeout(r, (0.5 + 6 * 0.6 + 0.4) * 1000));
+      const got = await recorder.stop();
+      const d = got.startPerf === null ? null : clickDelay(got.samples, got.sampleRate, got.startPerf, heard);
+      if (d === null) flashHint("couldn't hear the clicks: speaker up, no headphones, a quiet room");
+      else {
+        try {
+          localStorage.setItem(DELAY_KEY, String(Math.round(d)));
+        } catch {
+          // Not kept: used for this session only.
+        }
+        flashHint(`timing set · ${Math.round(d)} ms`);
+      }
+    } catch (e) {
+      flashHint(micTrouble(e));
+    } finally {
+      checking = false;
+      timingBtn.classList.remove('busy');
+      paintTiming();
+    }
+  }
 
   recBtn.addEventListener('click', () => {
     // Record during a count-in: start now, keep the tapped tempo.
@@ -1265,6 +1366,12 @@ export function mountMobile(root: HTMLElement): void {
       // One dot = super chill, two = normal, three = busy.
       $<HTMLElement>(`${id}-pips`).innerHTML = [0, 1, 2].map((k) => `<i class="${k <= v ? 'hot' : ''}"></i>`).join('');
     }
+    const sw = swingOf(current);
+    const swingBtn = $<HTMLElement>('m-swing');
+    swingBtn.setAttribute('aria-label', `Swing: ${SWING_WORDS[sw]}`);
+    swingBtn.classList.toggle('off', !drumsOn() || genreOf(current) === 'latin' || genreOf(current) === 'bossa');
+    $<HTMLElement>('m-swing-pips').innerHTML = [1, 2, 3].map((k) => `<i class="${k <= sw ? 'hot' : ''}"></i>`).join('');
+    balanceEl.value = String(balanceOf(current?.balance));
     const sn = snapOfRec(current);
     const snapBtn = $<HTMLElement>('m-snap');
     snapBtn.setAttribute('aria-label', `On the beat: ${SNAP[sn]}`);
@@ -1483,6 +1590,8 @@ export function mountMobile(root: HTMLElement): void {
   }
   /** In a word, what an undo step changes back. */
   const UNDO_WORDS: Record<string, string> = {
+    balance: 'balance',
+    swing: 'swing',
     snap: 'on the beat',
     name: 'name', wand: 'wand', spice: 'spice', chill: 'chill', chordEdits: 'chord', editedNotes: 'note',
     overrides: 'key / tempo', vibe: 'vibe', genre: 'genre', drums: 'drums', keys: 'chords on/off',
@@ -2267,7 +2376,7 @@ export function mountMobile(root: HTMLElement): void {
     const kFeel = nudge(feelOf(current.keysFeel), energy.keys);
     const bars = lp ?? loopSpan();
     const groove = (): PlayOptions['drums'] => {
-      const hits = grooveDrums(genre, gBpm, gFirst, end, dFeel);
+      const hits = grooveDrums(genre, gBpm, gFirst, end, dFeel, SWING[swingOf(current)]);
       if (at < 0 || !bars) return hits;
       const fillOn = genre === 'latin' ? 'timbale' : genre === 'bossa' ? 'conga' : 'snare';
       return withJoins(hits, { bars, bpm: gBpm, fillOut: at < songParts.length - 1, accentIn: at > 0, fillOn, level: genre === 'dream' ? 0.6 : 1 });
@@ -2309,7 +2418,8 @@ export function mountMobile(root: HTMLElement): void {
       voiceRoom: vibeOf(current)?.room,
       voiceEcho: vibeOf(current)?.echo,
       voiceFx: vfxOf(current),
-      backing: (vibeOf(current)?.backing ?? 1) * energy.level,
+      backing: (vibeOf(current)?.backing ?? 1) * energy.level * levels(current.balance).band,
+      voiceLevel: levels(current.balance).voice,
       drumDark: vibeOf(current)?.drumDark,
       backingTuningCents: on(toggles.voice) ? s.tuningCents : 0,
       chordStyle: 'floaty',
@@ -2523,7 +2633,7 @@ export function mountMobile(root: HTMLElement): void {
   }
 
   /** Fields a new part takes from the song, so it sounds like the same band. */
-  const INHERIT = ['vibe', 'genre', 'drums', 'keys', 'drumFeel', 'keysFeel', 'spice', 'chroma', 'rain', 'dust', 'voiceFx', 'tune', 'chill', 'wand'] as const;
+  const INHERIT = ['vibe', 'genre', 'drums', 'keys', 'drumFeel', 'keysFeel', 'spice', 'chroma', 'rain', 'dust', 'voiceFx', 'tune', 'chill', 'wand', 'swing'] as const;
 
   async function recordPart(at: 'start' | 'end' = 'end'): Promise<void> {
     const rec = current;
@@ -2679,7 +2789,28 @@ export function mountMobile(root: HTMLElement): void {
       time.textContent = fmt(lenOf(p));
       main.append(thumb, time);
       main.setAttribute('aria-label', `Go to the ${label.textContent}`);
-      row.append(grip, label, main);
+      // Its own mix, like a channel on a desk: the voice against the band.
+      const mix = document.createElement('label');
+      mix.className = 'm-sect-mix';
+      mix.innerHTML = '<span>voice</span><input type="range" min="0" max="100" step="1" aria-label="Voice against band"><span>band</span>';
+      const fader = mix.querySelector('input')!;
+      fader.value = String(balanceOf(p.id === rec.id ? rec.balance : p.balance));
+      for (const t of ['touchstart', 'touchmove', 'touchend'] as const) mix.addEventListener(t, (e) => e.stopPropagation(), { passive: true });
+      mix.addEventListener('pointerdown', (e) => e.stopPropagation());
+      fader.addEventListener('change', () => {
+        const v = settleBalance(Number(fader.value));
+        fader.value = String(v);
+        p.balance = v;
+        if (p.id === rec.id) {
+          rec.balance = v;
+          refresh();
+        } else {
+          void patchPart(p.id, { balance: v }).catch(() => undefined);
+          songMix = null;
+          warmSong();
+        }
+      });
+      row.append(grip, label, main, mix);
       list.appendChild(row);
 
       label.addEventListener('click', () => {

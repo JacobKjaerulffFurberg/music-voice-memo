@@ -64,6 +64,10 @@ export interface StoredRecording {
   drums?: boolean;
   /** Phone page: how far the singing is pulled onto the drums' grid. 0 as sung · 1 a little · 2 most of the way · 3 right on it (default). */
   snap?: number;
+  /** Phone page: the voice against the band, 0 (all voice) … 50 even (default) … 100 (all band). */
+  balance?: number;
+  /** Phone page: how much the drums swing. 0 straight · 1 a touch · 2 lazy (default) · 3 heavy. */
+  swing?: number;
   /** Phone page: chords play along (default on; false = off). */
   keys?: boolean;
   /** Phone page: how much the drums / the piano do. 0 sparse · 1 normal (default) · 2 busy. */

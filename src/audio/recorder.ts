@@ -12,6 +12,7 @@
 
 import workletUrl from './recorder-worklet.ts?worker&url';
 import { stayAwake } from '../awake';
+import { perfAt } from './latency';
 import type { WorkletCommand, WorkletMessage } from './recorder-worklet';
 
 export interface Recording {
@@ -19,6 +20,8 @@ export interface Recording {
   sampleRate: number;
   /** Samples of pre-roll at the start (audio from before the record press). */
   preRollSamples: number;
+  /** The first sample, on the page's clock (ms, see audio/latency.ts); null if unknown. */
+  startPerf: number | null;
 }
 
 export interface RecorderCallbacks {
@@ -56,6 +59,7 @@ export class Recorder {
   private recording = false;
   private chunks: Float32Array[] = [];
   private preRollSamples = 0;
+  private startPerf: number | null = null;
   private waiters: { started?: () => void; stopped?: () => void } = {};
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   /** The mic was lost while recording: stop() returns what was caught, then lets go of the mic. */
@@ -184,6 +188,8 @@ export class Recorder {
     } else if (msg.type === 'level') this.cb.onLevel?.(msg.peak, msg.rms);
     else if (msg.type === 'started') {
       this.preRollSamples = msg.preRollSamples;
+      const g = this.graph;
+      this.startPerf = g && msg.startFrame >= 0 ? perfAt(g.ctx, msg.startFrame / g.ctx.sampleRate) : null;
       this.waiters.started?.();
     } else if (msg.type === 'stopped') this.waiters.stopped?.();
   }
@@ -206,6 +212,7 @@ export class Recorder {
     if (g.ctx.state !== 'running') await g.ctx.resume();
     this.chunks = [];
     this.preRollSamples = 0;
+    this.startPerf = null;
     this.cutOff = false;
     this.recording = true;
     stayAwake('recording', true); // the screen mustn't sleep mid-take
@@ -250,12 +257,18 @@ export class Recorder {
       this.cutOff = false;
       this.release();
     }
-    return { samples, sampleRate: g.ctx.sampleRate, preRollSamples: this.preRollSamples };
+    return { samples, sampleRate: g.ctx.sampleRate, preRollSamples: this.preRollSamples, startPerf: this.startPerf };
   }
 
   /** Recorded chunks from index `from` on, while recording (for saving the take as it grows). */
   chunksFrom(from: number): Float32Array[] {
     return this.recording ? this.chunks.slice(from) : [];
+  }
+
+  /** A guess at how late a sung sound shows up in a recording, before the delay was measured (ms). */
+  get delayGuessMs(): number {
+    const c = this.graph?.ctx;
+    return c ? ((c.baseLatency || 0) + (c.outputLatency || 0)) * 1000 + 15 : 40;
   }
 
   /** The mic's sample rate, when it's open. */

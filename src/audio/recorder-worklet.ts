@@ -11,7 +11,7 @@ export type WorkletCommand = { type: 'start'; preRollSec: number } | { type: 'st
 export type WorkletMessage =
   | { type: 'chunk'; data: Float32Array }
   | { type: 'level'; peak: number; rms: number }
-  | { type: 'started'; preRollSamples: number }
+  | { type: 'started'; preRollSamples: number; startFrame: number }
   | { type: 'stopped' };
 
 const CHUNK = 4096;
@@ -56,7 +56,9 @@ class RecorderProcessor extends AudioWorkletProcessor {
     this.n = 0;
     this.recording = true;
     if (want > 0) this.post({ type: 'chunk', data: pre }, [pre.buffer]);
-    this.post({ type: 'started', preRollSamples: want });
+    // The frame (on this context's clock) the recording's first sample came in on.
+    const frame = (globalThis as unknown as { currentFrame?: number }).currentFrame;
+    this.post({ type: 'started', preRollSamples: want, startFrame: typeof frame === 'number' ? frame - want : -1 });
   }
 
   private stop(): void {
