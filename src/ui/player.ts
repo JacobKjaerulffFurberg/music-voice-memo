@@ -43,8 +43,12 @@ export interface PlayOptions {
   from: number;
   click: boolean;
   voice: boolean;
-  /** How loud the recorded voice (and what is sung over it) is, 1 = as recorded. */
+  /** How loud the recorded voice (and what is sung over it) is, 1 = as recorded. Changeable live: setLevels. */
   voiceLevel?: number;
+  /** How loud everything else (the band, the melody synth, the rain) is, 1 = as set. Changeable live. */
+  bandLevel?: number;
+  /** The vinyl crackle (default on). Off for a stem that is laid over another one. */
+  crackle?: boolean;
   /** Detected notes rendered with a simple synth. */
   notes: PlayNote[];
   /** Pitch offset applied to the synth so it sits in tune with the recording. */
@@ -95,6 +99,18 @@ export interface PlayOptions {
   chordStyle: 'floaty' | 'tight';
   /** Loop this span (seconds) until stopped. */
   loop: { start: number; end: number } | null;
+}
+
+/** A part of a playing song: its two stems' levels, its own level (for the fade under the next), what plays. */
+interface ChainPart {
+  voice: GainNode;
+  band: GainNode;
+  part: GainNode;
+  srcs: AudioBufferSourceNode[];
+  /** Song time its bars start at, and the render's air before them (s). */
+  start: number;
+  lead: number;
+  levels: { voice: number; band: number };
 }
 
 interface Segment {
@@ -182,7 +198,8 @@ export class Player {
 
   // ---------------------------------------------------------------- master + dust
 
-  private master: { ctx: BaseAudioContext; input: GainNode; wow: GainNode; flutter: GainNode; top: BiquadFilterNode } | null = null;
+  /** The master: the band comes in at `input`, the voice at `voice` (each with its own level), then tape, top and limiter. */
+  private master: { ctx: BaseAudioContext; input: GainNode; voice: GainNode; fade: GainNode; oscs: OscillatorNode[]; wow: GainNode; flutter: GainNode; top: BiquadFilterNode } | null = null;
   private dust = 0;
   private crackle: { src: AudioBufferSourceNode; gain: GainNode } | null = null;
   private crackleBuf: AudioBuffer | null = null;
@@ -197,8 +214,10 @@ export class Player {
     const input = ctx.createGain();
     const delay = ctx.createDelay(0.05);
     delay.delayTime.value = 0.006;
+    const oscs: OscillatorNode[] = [];
     const lfo = (hz: number): GainNode => {
       const osc = ctx.createOscillator();
+      oscs.push(osc);
       osc.frequency.value = hz;
       const depth = ctx.createGain();
       depth.gain.value = 0;
@@ -220,10 +239,44 @@ export class Player {
     limit.release.value = 0.12;
     const trim = ctx.createGain();
     trim.gain.value = 0.82;
-    input.connect(delay).connect(top).connect(limit).connect(trim).connect(ctx.destination);
-    this.master = { ctx, input, wow: lfo(0.55), flutter: lfo(6.3), top };
+    // The very last gain: a change while it plays crossfades from one whole chain to the next.
+    const fade = ctx.createGain();
+    input.connect(delay).connect(top).connect(limit).connect(trim).connect(fade).connect(ctx.destination);
+    const voice = ctx.createGain();
+    voice.connect(delay);
+    const wow = lfo(0.55);
+    const flutter = lfo(6.3);
+    this.master = { ctx, input, voice, fade, oscs, wow, flutter, top };
     this.applyDust(ctx);
     return input;
+  }
+
+/** Where the voice joins the master (its own level, next to the band's). */
+  private voiceOut(ctx: BaseAudioContext): AudioNode {
+    this.out(ctx);
+    return (this.master as NonNullable<Player['master']>).voice;
+  }
+
+  private applyLevels(ctx: BaseAudioContext, o: PlayOptions, glide = 0): void {
+    const m = this.master;
+    if (!m || m.ctx !== ctx) return;
+    const t = ctx.currentTime;
+    const v = Math.max(0, Math.min(1.5, o.voiceLevel ?? 1));
+    const b = Math.max(0, Math.min(1.5, o.bandLevel ?? 1));
+    for (const [g, x] of [
+      [m.voice.gain, v],
+      [m.input.gain, b],
+    ] as const) {
+      g.cancelScheduledValues(t);
+      if (glide > 0) g.setTargetAtTime(x, t, glide);
+      else g.setValueAtTime(x, t);
+    }
+  }
+
+  /** The voice and the band's levels, while it plays (a single take; for a song see setChainLevels). */
+  setLevels(voice: number, band: number): void {
+    if (this.opts) this.opts = { ...this.opts, voiceLevel: voice, bandLevel: band };
+    if (this.ctx && this.opts) this.applyLevels(this.ctx, this.opts, 0.03);
   }
 
   /** Change the dust while it plays. */
@@ -629,10 +682,10 @@ export class Player {
     low.type = 'lowpass';
     low.frequency.value = 20000;
     const grit = ctx.createWaveShaper();
-    input.connect(rumble).connect(box).connect(air).connect(high).connect(low).connect(grit).connect(level).connect(makeup).connect(this.out(ctx));
+    input.connect(rumble).connect(box).connect(air).connect(high).connect(low).connect(grit).connect(level).connect(makeup).connect(this.voiceOut(ctx));
     this.voiceTone = { low, high, grit, gain: makeup };
     const room = LITE ? this.sharedRoom(ctx) : this.roomNode(ctx);
-    if (!LITE) room.connect(this.out(ctx));
+    if (!LITE) room.connect(this.voiceOut(ctx));
     const wet = ctx.createGain();
     wet.gain.value = 0.07;
     this.voiceWet = wet;
@@ -649,7 +702,7 @@ export class Player {
     again.gain.value = 0.42;
     makeup.connect(send).connect(delay).connect(dull);
     dull.connect(again).connect(delay);
-    dull.connect(this.out(ctx));
+    dull.connect(this.voiceOut(ctx));
     dull.connect(room);
     this.voiceEcho = { send, delay };
     this.voiceIn = { ctx, node: input };
@@ -667,7 +720,7 @@ export class Player {
       this.voiceTone.low.frequency.setValueAtTime(fx === 2 ? 2600 : 20000, t);
       this.voiceTone.high.Q.value = this.voiceTone.low.Q.value = fx === 2 ? 1.1 : 0.707;
       this.voiceTone.grit.curve = fx === 2 ? VOICE_GRIT : null;
-      this.voiceTone.gain.gain.setValueAtTime((fx === 2 ? 1.05 : 1.2) * Math.max(0, Math.min(1.5, o.voiceLevel ?? 1)), t);
+      this.voiceTone.gain.gain.setValueAtTime(fx === 2 ? 1.05 : 1.2, t);
     }
     if (this.voiceEcho) {
       // Three quarters of a (relaxed) beat: the repeats fall between the words, in time.
@@ -718,7 +771,8 @@ export class Player {
       this.duration = dur;
       this.dust = Math.max(0, Math.min(1, o.dust ?? 0));
       this.out(off);
-      this.startCrackle(off);
+      this.applyLevels(off, o);
+      if (o.crackle !== false) this.startCrackle(off);
       if (rain) {
         const src = off.createBufferSource();
         src.buffer = rain;
@@ -762,8 +816,9 @@ export class Player {
     if (o.rain) this.startRain(ctx);
     this.dust = Math.max(0, Math.min(1, o.dust ?? 0));
     this.out(ctx);
+    this.applyLevels(ctx, o);
     this.applyDust(ctx);
-    this.startCrackle(ctx);
+    if (o.crackle !== false) this.startCrackle(ctx);
     // The sampled kit: wait for it the first time (briefly), so the first bar isn't the synth kit.
     if (o.drums.length && o.drumStyle && o.drumStyle !== 'plain' && !this.kitNow) {
       await Promise.race([this.loadKit(ctx), new Promise((r) => setTimeout(r, 1500))]);
@@ -801,6 +856,95 @@ export class Player {
     }
   }
 
+  /**
+   * A change while it plays, without a gap: from a moment just ahead, the take carries on from the
+   * very same place through a fresh chain with the new settings, while the old one fades out
+   * under it. The voice is the same recording at the same sample, so only what changed is heard
+   * changing. Not playing (or playing a song): starts as play() would.
+   */
+  async swap(samples: Float32Array, sampleRate: number, o: PlayOptions): Promise<void> {
+    const ctx = this.ctx;
+    if (!this.playing || !ctx || this.chain || !this.cursor && !this.looping && !this.segments.length) return this.play(samples, sampleRate, o);
+    // Sounds the new settings need (kept once loaded; usually already here).
+    const wantsKit = o.drums.length && o.drumStyle && o.drumStyle !== 'plain' && !this.kitNow;
+    const wantsKeys = ((o.chords.length > 0 && o.chordStyle === 'floaty') || (!!o.comp?.length && (o.compSound ?? 'keys') === 'keys')) && !this.keysNow;
+    if (wantsKit || wantsKeys) await Promise.race([Promise.all([wantsKit ? this.loadKit(ctx) : null, wantsKeys ? this.loadKeys(ctx) : null]), new Promise((r) => setTimeout(r, 1200))]);
+    if (!this.playing || this.chain) return;
+    const X = 0.12; // the crossfade
+    const at = ctx.currentTime + 0.06;
+    const pos = this.positionAt(at);
+    // The old chain: faded out from `at`, then let go.
+    const old = { master: this.master, segments: this.segments, crackle: this.crackle, rain: this.rainNow };
+    if (old.master) {
+      old.master.fade.gain.setValueAtTime(1, at);
+      old.master.fade.gain.linearRampToValueAtTime(0, at + X);
+    }
+    if (old.rain) {
+      old.rain.gain.gain.setTargetAtTime(0, at, 0.1);
+      if (old.rain.off) clearTimeout(old.rain.off);
+    }
+    this.rainNow = null;
+    setTimeout(() => {
+      for (const seg of old.segments) for (const n of seg.nodes) {
+        try {
+          n.stop();
+        } catch {
+          /* already stopped */
+        }
+        n.disconnect();
+      }
+      for (const n of [old.crackle?.src, old.rain?.src]) {
+        try {
+          n?.stop();
+        } catch {
+          /* already stopped */
+        }
+        n?.disconnect();
+      }
+      for (const o of old.master?.oscs ?? []) o.stop();
+      old.master?.fade.disconnect();
+    }, (at - ctx.currentTime + X + 0.3) * 1000);
+    // The new chain, faded in over the same moment.
+    this.master = null;
+    this.fx = null;
+    this.shared = null;
+    this.voiceIn = null;
+    this.crackle = null;
+    this.segments = [];
+    this.samples = samples;
+    this.sampleRate = sampleRate;
+    this.opts = o;
+    this.duration = samples.length / sampleRate;
+    this.dust = Math.max(0, Math.min(1, o.dust ?? 0));
+    this.out(ctx);
+    const nm = this.master as unknown as NonNullable<Player['master']>;
+    nm.fade.gain.setValueAtTime(0, ctx.currentTime);
+    nm.fade.gain.setValueAtTime(0, at);
+    nm.fade.gain.linearRampToValueAtTime(1, at + X);
+    this.applyLevels(ctx, o);
+    this.applyDust(ctx);
+    if (o.crackle !== false) this.startCrackle(ctx);
+    if (o.rain) this.startRain(ctx);
+    else this.rainWanted = false;
+    this.voiceSends(ctx, o);
+    this.resetBand(ctx, o);
+    const loop = o.loop && o.loop.end - o.loop.start >= 0.05 ? { start: Math.max(0, o.loop.start), end: o.loop.end } : null;
+    let from = Math.max(0, Math.min(pos, this.duration));
+    if (loop && (from < loop.start || from >= loop.end)) from = loop.start;
+    this.looping = loop;
+    this.cursor = { seg: this.pass(from, loop ? loop.end : this.duration, at), t: from };
+    this.pump();
+    if (this.endTimer) clearTimeout(this.endTimer);
+    this.endTimer = null;
+    if (!loop) {
+      this.endTimer = setTimeout(() => {
+        this.stop(false);
+        this.stopped = from;
+        this.onEnded?.();
+      }, (this.duration - from + at - ctx.currentTime) * 1000 + 100);
+    }
+  }
+
   /** Play something already rendered (a whole song) from `from` seconds: straight out, `position` follows it. */
   async playBuffer(buf: AudioBuffer, from = 0): Promise<void> {
     this.stop();
@@ -823,7 +967,7 @@ export class Player {
   }
 
   /** The song as rendered parts, queued as they come: when song time 0 is heard, and the last part's level. */
-  private chain: { t0: number; last: GainNode | null } | null = null;
+  private chain: { t0: number; last: GainNode | null; parts: ChainPart[] } | null = null;
 
   /** Start a song of rendered parts. It is silent until its first part comes (`chainPart`). */
   async startChain(): Promise<void> {
@@ -831,36 +975,46 @@ export class Player {
     const ctx = this.live();
     if (ctx.state !== 'running') await ctx.resume().catch(() => undefined);
     const t0 = ctx.currentTime + 0.06;
-    this.chain = { t0, last: null };
+    this.chain = { t0, last: null, parts: [] };
     this.playing = true;
     stayAwake('playing', true);
     this.segments = [{ start: 0, end: 0, at: t0, nodes: [] }];
   }
 
   /**
-   * The song's next part: its bars from song time `at` (the render has `lead` s of air before
-   * them). The ring-out of the part before fades away under it over `fade` s. A part that comes
-   * too late starts as soon as it can. Returns the song time its bars really start at (null: the
-   * song has stopped).
+   * The song's next part, as two stems (its voice, its band) at their own levels: its bars from
+   * song time `at` (each render has `lead` s of air before them). The ring-out of the part before
+   * fades away under it over `fade` s. A part that comes too late starts as soon as it can.
+   * Returns the song time its bars really start at (null: the song has stopped).
    */
-  chainPart(buf: AudioBuffer, lead: number, at: number, fade: number): number | null {
+  chainPart(stems: { voice: AudioBuffer; band: AudioBuffer }, lead: number, at: number, fade: number, levels: { voice: number; band: number }): number | null {
     const ctx = this.ctx;
     const c = this.chain;
     const seg = this.segments[0];
     if (!ctx || !c || !this.playing || !seg) return null;
     const start = Math.max(at, ctx.currentTime + 0.03 - c.t0 + lead);
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    const g = ctx.createGain();
-    src.connect(g).connect(ctx.destination);
-    src.start(c.t0 + start - lead);
-    seg.nodes.push(src);
+    const part = ctx.createGain();
+    part.connect(ctx.destination);
+    const gains = { voice: ctx.createGain(), band: ctx.createGain() };
+    const srcs: AudioBufferSourceNode[] = [];
+    let len = 0;
+    for (const k of ['voice', 'band'] as const) {
+      const src = ctx.createBufferSource();
+      src.buffer = stems[k];
+      gains[k].gain.value = Math.max(0, Math.min(1.5, levels[k]));
+      src.connect(gains[k]).connect(part);
+      src.start(c.t0 + start - lead);
+      seg.nodes.push(src);
+      srcs.push(src);
+      len = Math.max(len, stems[k].duration);
+    }
+    c.parts.push({ ...gains, part, srcs, start, lead, levels: { ...levels } });
     if (c.last) {
       c.last.gain.setValueAtTime(1, c.t0 + start);
       c.last.gain.linearRampToValueAtTime(0, c.t0 + start + fade);
     }
-    c.last = g;
-    seg.end = start - lead + buf.duration;
+    c.last = part;
+    seg.end = start - lead + len;
     if (this.endTimer) clearTimeout(this.endTimer);
     this.endTimer = setTimeout(
       () => {
@@ -871,6 +1025,66 @@ export class Player {
       (c.t0 + seg.end - ctx.currentTime) * 1000 + 100,
     );
     return start;
+  }
+
+  /**
+   * A playing song's part changed (re-rendered): from a moment just ahead it carries on from the
+   * same place with the new sound, crossfaded; a part not reached yet just has its sound swapped.
+   * Its bars must be as long as before (else false: it is heard the next time the song plays).
+   */
+  replaceChainPart(i: number, stems: { voice: AudioBuffer; band: AudioBuffer }): boolean {
+    const ctx = this.ctx;
+    const c = this.chain;
+    const p = c?.parts[i];
+    const seg = this.segments[0];
+    if (!ctx || !c || !p || !seg || !this.playing) return false;
+    const begin = c.t0 + p.start - p.lead;
+    const at = Math.max(ctx.currentTime + 0.06, begin);
+    const off = at - begin;
+    if (off >= Math.min(stems.voice.duration, stems.band.duration)) return false; // already over
+    const X = off > 0 ? 0.12 : 0;
+    const fresh = { voice: ctx.createGain(), band: ctx.createGain() };
+    const srcs: AudioBufferSourceNode[] = [];
+    for (const k of ['voice', 'band'] as const) {
+      const lv = Math.max(0, Math.min(1.5, p.levels[k]));
+      const g = fresh[k].gain;
+      g.setValueAtTime(X ? 0 : lv, ctx.currentTime);
+      if (X) {
+        g.setValueAtTime(0, at);
+        g.linearRampToValueAtTime(lv, at + X);
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = stems[k];
+      src.connect(fresh[k]).connect(p.part);
+      src.start(at, off);
+      seg.nodes.push(src);
+      srcs.push(src);
+      const old = p[k].gain;
+      old.cancelScheduledValues(at);
+      old.setValueAtTime(X ? lv : 0, at);
+      if (X) old.linearRampToValueAtTime(0, at + X);
+    }
+    for (const s of p.srcs) {
+      try {
+        s.stop(at + X + 0.05);
+      } catch {
+        /* already stopped */
+      }
+    }
+    p.voice = fresh.voice;
+    p.band = fresh.band;
+    p.srcs = srcs;
+    return true;
+  }
+
+  /** A playing song's part (in the order they were queued): its voice and band levels, now. */
+  setChainLevels(i: number, voice: number, band: number): void {
+    const p = this.chain?.parts[i];
+    const ctx = this.ctx;
+    if (!p || !ctx) return;
+    p.levels = { voice, band };
+    p.voice.gain.setTargetAtTime(Math.max(0, Math.min(1.5, voice)), ctx.currentTime, 0.03);
+    p.band.gain.setTargetAtTime(Math.max(0, Math.min(1.5, band)), ctx.currentTime, 0.03);
   }
 
   /** How far ahead (s) sound is queued while playing, and in steps of how long. */

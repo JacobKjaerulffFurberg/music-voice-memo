@@ -388,12 +388,23 @@ export function mountMobile(root: HTMLElement): void {
   /** A slider let go near the middle sits in the middle. */
   const settleBalance = (v: number): number => (Math.abs(v - 50) <= 4 ? 50 : v);
   const balanceEl = $<HTMLInputElement>('m-balance');
+  balanceEl.addEventListener('input', () => {
+    if (current) hearBalance(current.id, Number(balanceEl.value));
+  });
   balanceEl.addEventListener('change', () => {
     if (!current) return;
     current.balance = settleBalance(Number(balanceEl.value));
     balanceEl.value = String(current.balance);
-    refresh();
+    hearBalance(current.id, current.balance);
+    save();
+    syncBalance();
   });
+  /** The part's balance changed: the song's MP3 is put together again (no render needed). */
+  function syncBalance(): void {
+    songMix = null;
+    const p = songParts.find((q) => q.id === current?.id);
+    if (p && current) p.balance = current.balance;
+  }
   const snapOfRec = (r: StoredRecording | null): number => Math.max(0, Math.min(3, r?.snap ?? 3));
   $<HTMLButtonElement>('m-snap').addEventListener('click', () => {
     if (!current) return;
@@ -1627,7 +1638,7 @@ export function mountMobile(root: HTMLElement): void {
     void storeRecording(rec, layersMoved).catch(() => undefined);
     shareBand();
     render();
-    if (player.playing) void startPlayback(player.position);
+    liveUpdate();
     flashHint(`undid ${what}${undos.length ? ` · ${undos.length} more` : ''}`);
   });
 
@@ -1639,7 +1650,57 @@ export function mountMobile(root: HTMLElement): void {
     shareBand();
     render();
     warmSong();
-    if (player.playing && !songPlaying) void startPlayback(player.position);
+    liveUpdate();
+  }
+  /**
+   * A change while it plays is heard at once, without a gap: the take crossfades into the new
+   * settings at the very same place. While the song plays, the part is rendered again and swapped
+   * in where it is.
+   */
+  function liveUpdate(): void {
+    if (!player.playing) return;
+    if (songPlaying) return void songPartChanged();
+    const p = playOptions(player.position, on(toggles.loop) ? loopSpan() : null);
+    if (p) void player.swap(p.samples, p.sampleRate, p.o);
+  }
+  /** While the song plays: the parts that changed (the one on screen first, then the ones still to come) are swapped in. */
+  let swapping = false;
+  let swapAgain = false;
+  async function songPartChanged(): Promise<void> {
+    if (swapping) return void (swapAgain = true);
+    swapping = true;
+    try {
+      do {
+        swapAgain = false;
+        const plan = songPlan;
+        const here = current?.id;
+        if (!plan) return;
+        const order = [...plan.parts].sort((x, y) => (x.id === here ? -1 : y.id === here ? 1 : x.start - y.start));
+        for (const q of order) {
+          if (songPlan !== plan || !songPlaying) return;
+          const r = q.id === current?.id ? current : partCache.get(q.id);
+          if (!r) continue;
+          const before = partRenders.get(r.id);
+          await renderPart(r).catch(() => undefined);
+          const x = partRenders.get(r.id);
+          const i = plan.parts.indexOf(q);
+          if (!x || x === before || songPlan !== plan || !songPlaying) continue;
+          // Same bars: swapped in where it plays. Longer or shorter (a new tempo): heard next time.
+          if (Math.abs(x.len - q.len) < 1e-3) player.replaceChainPart(i, x);
+        }
+      } while (swapAgain);
+    } finally {
+      swapping = false;
+    }
+  }
+  /** The voice against the band, heard as the fader moves (nothing is rendered again for it). */
+  function hearBalance(id: string, b: number): void {
+    if (!player.playing) return;
+    const l = levels(b);
+    if (songPlaying) {
+      const i = songPlan?.parts.findIndex((q) => q.id === id) ?? -1;
+      if (i >= 0) player.setChainLevels(i, l.voice, l.band);
+    } else if (current?.id === id) player.setLevels(l.voice, l.band);
   }
 
   $<HTMLButtonElement>('m-spice').addEventListener('click', () => {
@@ -1931,7 +1992,7 @@ export function mountMobile(root: HTMLElement): void {
     shareBand();
     render();
     warmSong();
-    if (player.playing) void startPlayback(player.position);
+    liveUpdate();
   }
   $<HTMLButtonElement>('m-bpm-fact').addEventListener('click', () => {
     const s = settings();
@@ -1941,7 +2002,7 @@ export function mountMobile(root: HTMLElement): void {
   for (const b of Object.values(toggles)) {
     b.addEventListener('click', () => {
       b.setAttribute('aria-pressed', String(!on(b)));
-      if (player.playing) void startPlayback(player.position);
+      if (player.playing) liveUpdate();
       else draw();
     });
   }
@@ -2418,8 +2479,10 @@ export function mountMobile(root: HTMLElement): void {
       voiceRoom: vibeOf(current)?.room,
       voiceEcho: vibeOf(current)?.echo,
       voiceFx: vfxOf(current),
-      backing: (vibeOf(current)?.backing ?? 1) * energy.level * levels(current.balance).band,
+      backing: (vibeOf(current)?.backing ?? 1) * energy.level,
+      // The voice against the band: their own levels, changed live without touching anything else.
       voiceLevel: levels(current.balance).voice,
+      bandLevel: levels(current.balance).band,
       drumDark: vibeOf(current)?.drumDark,
       backingTuningCents: on(toggles.voice) ? s.tuningCents : 0,
       chordStyle: 'floaty',
@@ -2797,17 +2860,21 @@ export function mountMobile(root: HTMLElement): void {
       fader.value = String(balanceOf(p.id === rec.id ? rec.balance : p.balance));
       for (const t of ['touchstart', 'touchmove', 'touchend'] as const) mix.addEventListener(t, (e) => e.stopPropagation(), { passive: true });
       mix.addEventListener('pointerdown', (e) => e.stopPropagation());
+      fader.addEventListener('input', () => hearBalance(p.id, Number(fader.value)));
       fader.addEventListener('change', () => {
         const v = settleBalance(Number(fader.value));
         fader.value = String(v);
+        hearBalance(p.id, v);
         p.balance = v;
+        songMix = null;
         if (p.id === rec.id) {
           rec.balance = v;
-          refresh();
+          save();
+          balanceEl.value = String(v);
         } else {
-          void patchPart(p.id, { balance: v }).catch(() => undefined);
-          songMix = null;
-          warmSong();
+          const kept = partCache.get(p.id);
+          if (kept) kept.balance = v;
+          void patchMeta(p.id, { balance: v }).catch(() => undefined);
         }
       });
       row.append(grip, label, main, mix);
@@ -2933,11 +3000,12 @@ export function mountMobile(root: HTMLElement): void {
    * background while nothing plays, so Play normally starts at once. The page works out one take
    * at a time (its notes, chords, band), so it borrows itself for each part in turn.
    */
-  const partRenders = new Map<string, { key: string; buf: AudioBuffer; len: number; from: number }>();
+  /** Each part rendered as two stems, its voice and its band, so their balance is set as they play. */
+  const partRenders = new Map<string, { key: string; voice: AudioBuffer; band: AudioBuffer; len: number; from: number }>();
   /** One render at a time (they share the CPU); live playback never waits for one. */
   let renderLock: Promise<unknown> = Promise.resolve();
   let warming = false;
-  const renderKeyOf = (r: StoredRecording): string => `${snapOf(r).data}|${r.part}|${songParts.findIndex((p) => p.id === r.id)}/${songParts.length}|${on(toggles.voice)}|${on(toggles.melody)}|${r.analysis?.quality ?? ''}`;
+  const renderKeyOf = (r: StoredRecording): string => `${snapOf({ ...r, balance: undefined }).data}|${r.part}|${songParts.findIndex((p) => p.id === r.id)}/${songParts.length}|${on(toggles.voice)}|${on(toggles.melody)}|${r.analysis?.quality ?? ''}`;
 
   /** Render one part (if it changed since last time). */
   function renderPart(r: StoredRecording, progress?: (f: number) => void): Promise<void> {
@@ -2962,8 +3030,12 @@ export function mountMobile(root: HTMLElement): void {
         render();
       }
       if (!p || !lp) return;
-      const buf = await player.render(p.samples, p.sampleRate, p.o, 1, progress);
-      partRenders.set(r.id, { key, buf, len: lp[1] - lp[0], from: lp[0] });
+      // The band (and the melody synth, the rain) on one stem; the voice (and what is sung over it,
+      // its room and echo) on the other, without a second crackle.
+      const o = p.o;
+      const band = await player.render(p.samples, p.sampleRate, { ...o, voice: false, layers: [], voiceLevel: 1, bandLevel: 1 }, 1, progress && ((f) => progress(f * 0.85)));
+      const voice = await player.render(p.samples, p.sampleRate, { ...o, drums: [], chords: [], comp: [], bass: [], notes: [], rain: false, crackle: false, voiceLevel: 1, bandLevel: 1 }, 1, progress && ((f) => progress(0.85 + f * 0.15)));
+      partRenders.set(r.id, { key, voice, band, len: lp[1] - lp[0], from: lp[0] });
     });
     renderLock = job.catch(() => undefined);
     return job;
@@ -3005,14 +3077,21 @@ export function mountMobile(root: HTMLElement): void {
     const todo = recs.filter((r) => partRenders.get(r.id)?.key !== renderKeyOf(r));
     for (const [i, r] of todo.entries()) await renderPart(r, (f) => progress((i + f) / todo.length));
     await renderLock; // a part the background was busy with
-    const out = recs.map((r) => ({ id: r.id, ...partRenders.get(r.id)! })).filter((x) => x.buf);
+    const out = recs.map((r) => ({ id: r.id, balance: r.balance, ...partRenders.get(r.id)! })).filter((x) => x.voice && x.band);
     if (!out.length) return null;
-    const key = out.map((x) => `${x.id}:${x.key}`).join('|');
+    const key = out.map((x) => `${x.id}:${x.key}:${balanceOf(x.balance)}`).join('|');
     if (songMix?.key === key) return songMix;
-    const sr = out[0].buf.sampleRate;
+    const sr = out[0].band.sampleRate;
     const joined = joinParts(
-      out.map(({ buf, len }) => ({
-        channels: Array.from({ length: buf.numberOfChannels }, (_, c) => buf.getChannelData(c)),
+      out.map(({ voice, band, len, balance }) => ({
+        channels: Array.from({ length: band.numberOfChannels }, (_, c) => {
+          const l = levels(balance);
+          const v = voice.getChannelData(Math.min(c, voice.numberOfChannels - 1));
+          const b = band.getChannelData(c);
+          const m = new Float32Array(Math.max(v.length, b.length));
+          for (let i = 0; i < m.length; i++) m[i] = (v[i] ?? 0) * l.voice + (b[i] ?? 0) * l.band;
+          return m;
+        }),
         lead: Math.round(0.05 * sr), // the render's bit of air before the first bar
         len: Math.round(len * sr),
       })),
@@ -3051,7 +3130,7 @@ export function mountMobile(root: HTMLElement): void {
     const add = (r: StoredRecording): boolean => {
       const x = partRenders.get(r.id);
       if (!plan || songPlan !== plan || !x) return false;
-      const start = player.chainPart(x.buf, 0.05, t, 0.8);
+      const start = player.chainPart(x, 0.05, t, 0.8, levels(r.balance));
       if (start === null) return false;
       plan.parts.push({ id: r.id, start, from: x.from, len: x.len });
       t = start + x.len;
