@@ -358,31 +358,76 @@ export function bossa(chords: Chord[], bpm: number, firstBeatSec: number, endSec
       let way = BALLAD_WAYS[Math.floor(rnd() * BALLAD_WAYS.length)];
       if (way === lastWay) way = BALLAD_WAYS[(BALLAD_WAYS.indexOf(way) + 1 + Math.floor(rnd() * 3)) % BALLAD_WAYS.length];
       lastWay = way;
-      const skip = rnd() < 0.35 ? 1 + Math.floor(rnd() * 4) : -1; // now and then a note left out: a breath
+      // Phrasing: four bars rise and fall like a sentence; the last one breathes (later, fewer notes).
+      const inPhrase = (((k - Math.floor((from - firstBeatSec) / bar)) % 4) + 4) % 4;
+      const arc = [0.86, 0.97, 1.07, 0.9][inPhrase];
+      const ends = inPhrase === 3;
+      const late = lay + (ends ? 0.012 : 0);
+      const skip = rnd() < (ends ? 0.6 : 0.3) ? 1 + Math.floor(rnd() * 4) : -1; // now and then a note left out: a breath
+      // The pedal: everything rings until the chord changes (then the dampers come down).
+      const ringTo = (c: Chord, t: number): number => Math.max(0.3, c.start + c.duration - t + 0.06);
+      /** The chord's third among these notes (index), for a suspension that resolves into it. */
+      const thirdIn = (c: Chord, top: number[]): number => top.findIndex((m) => [(c.root + 3) % 12, (c.root + 4) % 12].includes(m % 12) && chordTones(c.root, c.quality).includes(m % 12));
+      let suspended = false;
       BALLAD[way].forEach(([s, string, w], i) => {
         if (i === skip) return;
-        const t = b + s * step + lay + (rnd() - 0.5) * 0.03;
+        const t = b + s * step + late + (rnd() - 0.5) * 0.026;
         const c = chordAtTime(chords, t);
         if (!c) return;
         const top = c.voicing.slice(-3);
-        const ring = Math.min(6 * step, c.start + c.duration - t + 0.15);
-        const v = 0.44 * force * w * (0.82 + 0.3 * rnd());
+        // The top voice sings (a touch louder), the inside ones stay soft.
+        const voiceW = (j: number): number => (j === top.length - 1 ? 1.14 : j === 0 ? 0.86 : 0.94);
+        const v = 0.44 * force * arc * w * (0.84 + 0.26 * rnd());
         if (string >= 3) {
-          // A slow roll up the strings, the top one a touch louder.
-          const gap = 0.045 + 0.04 * rnd();
-          top.forEach((m, j) => put(m, t + j * gap, ring, v * (j === top.length - 1 ? 1.08 : 0.9)));
-        } else {
-          const j = Math.min(string, top.length - 1);
-          put(top[j], t, ring, v * (j === top.length - 1 ? 1.1 : 1));
+          // A slow roll up the strings, a little uneven, like a hand.
+          let at = t;
+          top.forEach((m, j) => {
+            put(m, at, ringTo(c, at), v * voiceW(j));
+            at += 0.04 + 0.045 * rnd();
+          });
+          return;
         }
+        const j = Math.min(string, top.length - 1);
+        const m = top[j];
+        // A suspension: the first time the third comes up in a bar (one bar in four or so), the note
+        // above it is played first and falls onto the third an 8th later.
+        const th = thirdIn(c, top);
+        if (!suspended && j === th && rnd() < 0.28 && t - c.start < bar * 0.6) {
+          suspended = true;
+          const sus = m + ((m - c.root) % 12 === 3 || (m - c.root + 12) % 12 === 3 ? 2 : 1);
+          put(sus, t, 2 * step, v * voiceW(j) * 1.05);
+          put(m, t + 2 * step + rnd() * 0.02, ringTo(c, t + 2 * step), v * voiceW(j) * 0.85);
+          return;
+        }
+        // A grace note into the top voice now and then: a quick touch a step below.
+        if (j === top.length - 1 && rnd() < 0.14) put(m - 2, t - 0.05 - 0.02 * rnd(), 0.07, v * 0.45);
+        put(m, t, ringTo(c, t), v * voiceW(j));
       });
-      // The thumb: the root on 1, and on 3 most bars (sometimes a beat late, sometimes not at all).
+      // Into the next chord: on the last 8th before a change, the top voice steps towards the next
+      // chord's top note (a passing tone a step below it).
+      const next = chords.find((n) => n.start > b + 2 * beat && n.start <= b + bar + 0.05);
+      const cur = next ? chordAtTime(chords, next.start - 0.01) : null;
+      if (next && cur && next !== cur && rnd() < 0.45) {
+        const goal = next.voicing[next.voicing.length - 1];
+        const t = next.start - 2 * step + late + rnd() * 0.02;
+        if (t > b) put(goal - (rnd() < 0.5 ? 1 : 2), t, 2 * step, 0.4 * force * arc * (0.8 + 0.2 * rnd()));
+      }
+      // The thumb: the root on 1; on 3 the root or the fifth (sometimes a beat late, sometimes not at
+      // all), and now and then a walk up into the next chord's root.
       const third = rnd();
-      for (const [sb, vb] of [[0, 0.78], ...(third < 0.7 ? [[8, 0.6]] : third < 0.85 ? [[10, 0.5]] : [])] as [number, number][]) {
-        const t = b + sb * step + lay * 0.6 + rnd() * 0.012;
+      for (const [sb, vb] of [[0, 0.8], ...(third < 0.7 ? [[8, 0.58]] : third < 0.85 ? [[10, 0.5]] : [])] as [number, number][]) {
+        const t = b + sb * step + late * 0.6 + rnd() * 0.012;
         const c = chordAtTime(chords, t);
         if (!c) continue;
-        put(c.bass, t, Math.min(4 * step, c.start + c.duration - t + 0.1), vb * force * (0.9 + 0.2 * rnd()), true);
+        const has5 = chordTones(c.root, c.quality).includes((c.root + 7) % 12);
+        const fifth = c.bass + 7 > 55 ? c.bass - 5 : c.bass + 7;
+        const note = sb > 0 && has5 && rnd() < 0.35 ? fifth : c.bass;
+        put(note, t, ringTo(c, t), vb * force * arc * (0.9 + 0.2 * rnd()), true);
+      }
+      if (next && cur && next !== cur && rnd() < 0.3) {
+        const t = next.start - beat + late * 0.6;
+        const below = next.bass - 1;
+        if (t > b + 2 * beat) put(rnd() < 0.5 ? below : next.bass + 2, t, beat * 0.9, 0.48 * force, true);
       }
       continue;
     }

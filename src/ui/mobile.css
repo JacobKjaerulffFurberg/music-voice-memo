@@ -889,37 +889,18 @@ button {
   transform: scale(0.96);
 }
 
-/* The wand sits on the corner of the melody: it is about the chords up there. */
-.m-wand {
-  position: absolute;
-  right: 10px;
-  bottom: 10px;
-  width: 52px;
-  height: 52px;
-  border-radius: 50%;
-  background: var(--surface-2);
-  display: grid;
-  place-items: center;
-  z-index: 2;
-}
-.m-wand svg {
-  width: 26px;
-  height: 26px;
-}
-.m-wand.lit {
-  background: color-mix(in srgb, var(--keys) 28%, var(--surface-2));
-}
+/* The wand: the big button next to Play. One tap, a new take on the whole beat. */
 .m-wand:active {
   transform: scale(0.94);
 }
 
-/* Save the beat: the MP3, out through the phone's share sheet. Pulses while it's being made. */
+/* Save the beat (in Settings): the MP3, out through the phone's share sheet. Pulses while it's being made. */
 .m-share {
   color: var(--fg);
 }
 .m-share svg {
-  width: 26px;
-  height: 26px;
+  width: 20px;
+  height: 20px;
 }
 .m-share.busy {
   animation: m-breathe 1.4s ease-in-out infinite;
@@ -1875,4 +1856,16 @@ body {
 .m-set .m-track,
 .m-set .m-dial {
   background: color-mix(in srgb, var(--fg) 5%, var(--sheet));
+}
+/* Sheets opened from inside Settings (a chord, the key, the unlock) sit on top of it. */
+#m-picker,
+#m-keys,
+#m-pay {
+  z-index: 11;
+}
+.m-set .m-chords {
+  flex: none;
+}
+.m-set .m-share {
+  gap: 8px;
 }

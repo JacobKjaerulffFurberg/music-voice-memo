@@ -84,17 +84,15 @@ const TEMPLATE = `
     <div class="m-melody-wrap">
       <canvas class="m-melody" id="m-melody"></canvas>
       <button class="m-tune" id="m-tune" aria-label="Auto-tune">${ICON.tune}<span class="m-pips" id="m-tune-pips"></span></button>
-      <button class="m-wand" id="m-wand" aria-label="Magic wand: try the song in another key it fits">${ICON.wand}</button>
       <button class="m-vfx" id="m-vfx" aria-label="Voice effects">${ICON.sparkle}<span class="m-pips" id="m-vfx-pips"></span></button>
       <button class="m-chill" id="m-chill" aria-label="Chill the chords">${ICON.cup}<span class="m-pips" id="m-chill-pips"></span></button>
       <div class="m-toast" id="m-toast" aria-live="polite"></div>
     </div>
-    <div class="m-chords m-more" id="m-chords"></div>
     <div class="m-track" id="m-vibes">${VIBES.map((v) => `<button class="m-vibe" data-vibe="${v.id}" aria-pressed="false"><i></i>${v.label}</button>`).join('')}</div>
     <div class="m-controls">
       <button class="m-side rec" id="m-new" aria-label="Record a new idea"><span></span></button>
       <button class="m-play" id="m-play" aria-label="Play">${ICON.play}</button>
-      <button class="m-side m-share" id="m-export" aria-label="Save as MP3">${ICON.share}</button>
+      <button class="m-side m-wand" id="m-wand" aria-label="Magic wand: a new take on the whole beat">${ICON.wand}</button>
     </div>
   </section>
 
@@ -127,10 +125,13 @@ const TEMPLATE = `
         <button class="m-fact m-enh" id="m-enhance" aria-label="Enhance: slower, more careful analysis">✦</button>
         <a class="m-fact m-daw" href="./" aria-label="Open the full editor"><span>DAW</span></a>
       </div>
+      <div class="m-chords" id="m-chords"></div>
       <div class="m-track">
-        <button class="m-toggle" id="t-chips" aria-pressed="false">Chords</button>
         <button class="m-toggle" id="t-melody" aria-pressed="false">Melody</button>
         <button class="m-toggle" id="t-loop" aria-pressed="true">Loop</button>
+      </div>
+      <div class="m-track">
+        <button class="m-toggle m-share" id="m-export" aria-label="Save as MP3">${ICON.share}Save as MP3</button>
       </div>
       <p class="m-sub">Band</p>
       <div class="m-dials">
@@ -456,23 +457,10 @@ export function mountMobile(root: HTMLElement): void {
     });
   }
 
-  // Settings: one sheet, in four groups (song, band, sound, phone). The main screen stays simple;
-  // "Chords" in there puts the chord chips back under the melody.
-  const page = $<HTMLElement>('m');
+  // Settings: one sheet, in four groups (song, band, sound, phone). The chords live there too:
+  // the main screen is just the melody, the vibes and three buttons.
   const advBtn = $<HTMLButtonElement>('m-adv');
   const settingsSheet = $<HTMLDivElement>('m-settings');
-  const chipsBtn = $<HTMLButtonElement>('t-chips');
-  function setMore(show: boolean): void {
-    page.classList.toggle('adv', show);
-    chipsBtn.setAttribute('aria-pressed', String(show));
-    try {
-      localStorage.setItem('hum-more', show ? '1' : '');
-    } catch {
-      // Private mode: just not remembered.
-    }
-    requestAnimationFrame(() => draw());
-  }
-  chipsBtn.addEventListener('click', () => setMore(!page.classList.contains('adv')));
   advBtn.addEventListener('click', () => {
     settingsSheet.hidden = false;
     advBtn.setAttribute('aria-pressed', 'true');
@@ -482,12 +470,6 @@ export function mountMobile(root: HTMLElement): void {
     closeSheet(settingsSheet);
     advBtn.setAttribute('aria-pressed', 'false');
   });
-  try {
-    if (localStorage.getItem('hum-more')) setMore(true);
-  } catch {
-    // No storage: start simple.
-  }
-
   // Beat buzz: how strongly the phone buzzes on each beat while you record after a tap. Moving the
   // slider buzzes once at the new strength, so you feel what you picked.
   const buzzEl = $<HTMLInputElement>('m-buzz');
@@ -1264,7 +1246,15 @@ export function mountMobile(root: HTMLElement): void {
       o.keyMode = next.mode;
     }
     delete current.chordEdits;
-    flashHint(keyName(next.tonic, next.mode));
+    // A fresh band too: how busy the drums and the piano are, and how often the chords change.
+    const fresh = (now: number | undefined): number => {
+      const was = feelOf(now);
+      return (was + 1 + Math.floor(Math.random() * 2)) % 3;
+    };
+    current.drumFeel = fresh(current.drumFeel);
+    current.keysFeel = fresh(current.keysFeel);
+    current.chill = Math.floor(Math.random() * 3);
+    flashHint(`${keyName(next.tonic, next.mode)} · new groove`);
     wandBtn.classList.remove('spin');
     void wandBtn.offsetWidth; // restart the animation
     wandBtn.classList.add('spin');
@@ -1755,13 +1745,11 @@ export function mountMobile(root: HTMLElement): void {
       if (xx > g.W || xx + w < 0) continue;
       const now = pos >= ch.start && pos < ch.start + ch.duration;
       const lit = wandLit.has(chords.indexOf(ch)) ? Math.max(0, 1 - (performance.now() - wandAt) / 900) : 0;
-      c.fillStyle = `hsl(${hue(ch.root)} ${sat(55)}% 60% / ${(now ? 0.2 : 0.07) + 0.4 * lit})`;
+      // No names here (they live in Settings): only a glow on the ones the wand just changed.
+      void now;
+      if (lit <= 0) continue;
+      c.fillStyle = `hsl(${hue(ch.root)} ${sat(55)}% 60% / ${0.4 * lit})`;
       c.fillRect(xx, 0, w, g.H);
-      c.fillStyle = col.faint;
-      c.fillRect(Math.round(xx), 0, 1, g.H);
-      c.font = `700 ${(15 + 4 * lit).toFixed(1)}px system-ui, sans-serif`;
-      c.fillStyle = `hsl(${hue(ch.root)} ${sat(80)}% 84%)`;
-      c.fillText(ch.name, Math.max(6, xx + 7), HEAD / 2, Math.max(12, w - 10));
     }
 
     // The pulse: a small tick on every beat along the bottom, taller on each bar's one.
@@ -1958,20 +1946,6 @@ export function mountMobile(root: HTMLElement): void {
     current.editedNotes[i] = { ...n, midi, cents: 0 };
     refresh();
   }
-  /**
-   * Swap a chord for the next one that makes sense under that stretch of melody:
-   * the best fits first (relative minor / major, subdominant, dominant, then
-   * borrowed colours), round and round back to where it started.
-   */
-  function nextChord(ci: number): void {
-    const c = chords[ci];
-    const list = c ? choicesFor(c).slice(0, 6) : [];
-    if (!c || list.length < 2) return;
-    const exact = list.findIndex((x) => x.root === c.root && x.quality === c.quality);
-    const at = exact >= 0 ? exact : list.findIndex((x) => x.root === c.root);
-    const next = list[(at + 1) % list.length];
-    setChord(ci, next.root, next.quality);
-  }
   function hear(i: number, midi: number): void {
     const s = settings();
     tapInfo = { i, midi, until: performance.now() + 2500 };
@@ -1986,11 +1960,6 @@ export function mountMobile(root: HTMLElement): void {
     const g = geometry();
     const t = g.t(e.clientX - r.left);
     const y = e.clientY - r.top;
-    if (y < HEAD) {
-      const ci = chords.findIndex((ch) => t >= ch.start && t < ch.start + ch.duration);
-      if (ci >= 0) nextChord(ci);
-      return;
-    }
     // A trim handle (they win over notes: they sit at the very ends).
     {
       const dur0 = current.samples.length / current.sampleRate;
@@ -2150,6 +2119,7 @@ export function mountMobile(root: HTMLElement): void {
               ? pads(backing, end, feelOf(current.keysFeel), gBpm)
               : [],
       compSound: genre === 'dream' ? 'pad' : 'keys',
+      compRing: genre === 'bossa' ? 0.7 : undefined,
       // A warm bass under the chords (it comes and goes with them).
       bass: keysOn() ? bassLine(genre, backing, gBpm, gFirst, end, feelOf(current.drumFeel)) : [],
       layers: [],
@@ -2182,6 +2152,8 @@ export function mountMobile(root: HTMLElement): void {
   let exporting = false;
   exportBtn.addEventListener('click', () => {
     if (exporting || !current) return;
+    closeSheet(settingsSheet);
+    advBtn.setAttribute('aria-pressed', 'false');
     if (!unlocked()) return void paywall('MP3 is in the full version');
     stopPlayback();
     const lp = loopSpan();

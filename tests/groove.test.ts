@@ -138,8 +138,8 @@ describe('groove: bossa and dream', () => {
   it('the sparse feel is a ballad played by a person: picked chord tones, root on 1, no two bars alike', () => {
     const long = Array.from({ length: 8 }, (_, i) => chord(i * 2, 2, i % 2 ? 5 : 0, i % 2 ? [60, 65, 69] : [60, 64, 67]));
     const notes = bossa(long, 120, 0, 16, 0);
-    // Every picked note belongs to the chord sounding then.
-    for (const n of notes.filter((x) => !x.bass)) {
+    // Every note that rings belongs to the chord sounding then (suspensions, grace and passing notes are short).
+    for (const n of notes.filter((x) => !x.bass && x.duration > 0.3)) {
       const c = long.find((x) => n.start >= x.start - 0.05 && n.start < x.start + x.duration + 0.05)!;
       expect(c.voicing.some((m) => m % 12 === n.midi % 12) || long.some((x) => x.voicing.includes(n.midi))).toBe(true);
     }

@@ -51,6 +51,8 @@ export interface PlayOptions {
   drums: DrumHit[];
   /** 'lofi': a soft, dusty kit through tape-style filtering with a bed of hiss. Default: the plain kit. */
   drumStyle?: 'plain' | 'lofi' | 'latin';
+  /** How long comp notes take to die away once let go (s); default short. Soft rings on the pedal. */
+  compRing?: number;
   /** How dark the lo-fi kit is, 0–1: muffled, tuned down, the hats tucked away. Default 0. */
   drumDark?: number;
   /** An echo on the recorded voice, 0–1: dull repeats, three quarters of a beat apart. Default 0. */
@@ -430,7 +432,10 @@ export class Player {
     const touch = ctx.createBiquadFilter();
     touch.type = 'lowpass';
     touch.frequency.value = 900 + 5200 * vel;
-    src.connect(touch).connect(env).connect(dest);
+    // Low notes a little to the left, high ones a little to the right: a piano heard from the bench.
+    const seat = ctx.createStereoPanner();
+    seat.pan.value = Math.max(-0.3, Math.min(0.3, (midi - 62) / 40));
+    src.connect(touch).connect(seat).connect(env).connect(dest);
     src.start(start);
     src.stop(hold + damp * 6 + 0.1);
     this.nodes.push(src);
@@ -1280,7 +1285,8 @@ export class Player {
         if (n.bell) this.bell(ctx, this.twinkleBus(ctx, o), hz, t, vel);
         else if (sound === 'pad') this.pad(ctx, bus, hz, t, stop, vel);
         else if (sound === 'pluck') this.pluck(ctx, bus, hz, t, vel, !!n.bass, n.duration);
-        else this.rhodes(ctx, bus, hz, t, stop, vel, n.bass ? 0.2 : 0.14);
+        // Bossa/Soft lets the piano ring on the pedal (a slow, soft damper); Latin stabs stay short.
+        else this.rhodes(ctx, bus, hz, t, stop, vel, o.compRing ?? (n.bass ? 0.2 : 0.14));
       }
     }
 
