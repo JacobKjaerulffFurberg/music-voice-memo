@@ -2083,15 +2083,16 @@ body {
   font-family: inherit;
   font-size: 18px;
 }
-/* Play while the song is being put together. */
-.m-play.mixing {
-  animation: m-mixing 900ms ease-in-out infinite;
-}
-@keyframes m-mixing {
-  50% {
-    transform: scale(0.94);
-    opacity: 0.75;
-  }
+/* Play while the song is being put together: a ring round it fills up as the parts are rendered. */
+.m-play.mixing::after {
+  content: '';
+  position: absolute;
+  inset: -7px;
+  border-radius: 50%;
+  background: conic-gradient(var(--accent) calc(var(--p, 0) * 1turn), color-mix(in srgb, var(--fg) 12%, transparent) 0);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 3px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 3px));
+  pointer-events: none;
 }
 
 /* The strip: (+), the parts, (+), side by side; it scrolls under the part's buttons. */

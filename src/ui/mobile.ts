@@ -1514,6 +1514,7 @@ export function mountMobile(root: HTMLElement): void {
   function refresh(): void {
     save();
     render();
+    warmSong();
     if (player.playing && !songPlaying) void startPlayback(player.position);
   }
 
@@ -2357,6 +2358,7 @@ export function mountMobile(root: HTMLElement): void {
   }
 
   async function startPlayback(from: number): Promise<void> {
+    await renderLock; // a part being rendered in the background finishes first (one place renders)
     const p = playOptions(from, on(toggles.loop) ? loopSpan() : null);
     if (!p) return;
     songPlaying = false;
@@ -2380,7 +2382,10 @@ export function mountMobile(root: HTMLElement): void {
     const passes = on(toggles.loop) ? 2 : 1;
     const p = playOptions(lp ? lp[0] : 0, lp);
     if (!p) return;
-    exportAudio(fileName(current.name), (progress) => player.render(p.samples, p.sampleRate, p.o, passes, progress));
+    exportAudio(fileName(current.name), async (progress) => {
+      await renderLock;
+      return player.render(p.samples, p.sampleRate, p.o, passes, progress);
+    });
   });
   /** Make the sound (`make` reports how far it got, 0–1), press it into an MP3 and offer to share it. */
   function exportAudio(name: string, make: (progress: (f: number) => void) => Promise<AudioBuffer>): void {
@@ -2776,38 +2781,84 @@ export function mountMobile(root: HTMLElement): void {
   });
 
   /**
-   * The whole song: every part rendered on its own whole bars, then laid end to end. The page works
-   * out one take at a time (its notes, chords, band), so it borrows itself for each part in turn.
+   * The whole song: every part rendered on its own whole bars, then laid end to end. Each part's
+   * render is kept until that part changes, and the song's parts are rendered ahead in the
+   * background while nothing plays, so Play normally starts at once. The page works out one take
+   * at a time (its notes, chords, band), so it borrows itself for each part in turn.
    */
-  async function mixSong(progress: (f: number) => void): Promise<NonNullable<typeof songMix> | null> {
-    const home = current;
-    if (!home || songParts.length < 2) return null;
-    const recs = (await Promise.all(songParts.map((m) => (m.id === home.id ? home : getTake(m.id))))).filter((r): r is StoredRecording => !!r?.analysis);
-    const key = recs.map((r) => `${r.id}${snapOf(r).data}`).join('|');
-    if (songMix?.key === key) return songMix;
-    const keepCue = cue;
-    const jobs: { id: string; p: NonNullable<ReturnType<typeof playOptions>>; len: number; from: number }[] = [];
-    borrowing = true;
-    try {
-      for (const r of recs) {
+  const partRenders = new Map<string, { key: string; buf: AudioBuffer; len: number; from: number }>();
+  /** One render at a time (the player renders in one place), and live playback waits for it. */
+  let renderLock: Promise<unknown> = Promise.resolve();
+  let warming = false;
+  const renderKeyOf = (r: StoredRecording): string => `${snapOf(r).data}|${on(toggles.voice)}|${on(toggles.melody)}|${r.analysis?.quality ?? ''}`;
+
+  /** Render one part (if it changed since last time). */
+  function renderPart(r: StoredRecording, progress?: (f: number) => void): Promise<void> {
+    const job = renderLock.then(async () => {
+      const key = renderKeyOf(r);
+      if (partRenders.get(r.id)?.key === key || !r.analysis) return;
+      const home = current;
+      if (!home) return;
+      let p: ReturnType<typeof playOptions> = null;
+      let lp: [number, number] | null = null;
+      const keepCue = cue;
+      borrowing = true;
+      try {
         current = r;
         render();
-        const lp = loopSpan();
-        const p = lp ? playOptions(lp[0], lp) : null;
-        if (p && lp) jobs.push({ id: r.id, p, len: lp[1] - lp[0], from: lp[0] });
+        lp = loopSpan();
+        p = lp ? playOptions(lp[0], lp) : null;
+      } finally {
+        current = home;
+        cue = keepCue;
+        borrowing = false;
+        render();
       }
-    } finally {
-      current = home;
-      cue = keepCue;
-      borrowing = false;
-      render();
-    }
-    if (!jobs.length) return null;
-    const out: { buf: AudioBuffer; len: number }[] = [];
-    for (const [i, j] of jobs.entries()) {
-      const buf = await player.render(j.p.samples, j.p.sampleRate, j.p.o, 1, (f) => progress((i + f) / jobs.length));
-      out.push({ buf, len: j.len });
-    }
+      if (!p || !lp) return;
+      const buf = await player.render(p.samples, p.sampleRate, p.o, 1, progress);
+      partRenders.set(r.id, { key, buf, len: lp[1] - lp[0], from: lp[0] });
+    });
+    renderLock = job.catch(() => undefined);
+    return job;
+  }
+
+  /** While nothing plays: render the song's parts ahead, a moment after the last change. */
+  let warmTimer: ReturnType<typeof setTimeout> | null = null;
+  function warmSong(delay = 1200): void {
+    if (warmTimer) clearTimeout(warmTimer);
+    warmTimer = setTimeout(() => {
+      warmTimer = null;
+      void (async () => {
+        if (warming || stripParts().length < 2) return;
+        warming = true;
+        try {
+          for (const m of stripParts()) {
+            // Playing, or busy with a finger: try again a bit later.
+            if (player.playing || mixing || sw || drag || view !== 'result') return warmSong(1500);
+            const r = m.id === current?.id ? current : await getTake(m.id);
+            if (r) await renderPart(r);
+          }
+        } finally {
+          warming = false;
+        }
+      })();
+    }, delay);
+  }
+
+  async function mixSong(progress: (f: number) => void, fromId?: string): Promise<NonNullable<typeof songMix> | null> {
+    const home = current;
+    if (!home || songParts.length < 2) return null;
+    let metas = songParts;
+    const at = fromId ? metas.findIndex((m) => m.id === fromId) : 0;
+    if (at > 0) metas = metas.slice(at);
+    const recs = (await Promise.all(metas.map((m) => (m.id === home.id ? home : getTake(m.id))))).filter((r): r is StoredRecording => !!r?.analysis);
+    const todo = recs.filter((r) => partRenders.get(r.id)?.key !== renderKeyOf(r));
+    for (const [i, r] of todo.entries()) await renderPart(r, (f) => progress((i + f) / todo.length));
+    await renderLock; // a part the background was busy with
+    const out = recs.map((r) => ({ id: r.id, ...partRenders.get(r.id)! })).filter((x) => x.buf);
+    if (!out.length) return null;
+    const key = out.map((x) => `${x.id}:${x.key}`).join('|');
+    if (songMix?.key === key) return songMix;
     const sr = out[0].buf.sampleRate;
     const joined = joinParts(
       out.map(({ buf, len }) => ({
@@ -2820,7 +2871,7 @@ export function mountMobile(root: HTMLElement): void {
     const buf = new AudioBuffer({ numberOfChannels: joined.channels.length, length: joined.channels[0].length, sampleRate: sr });
     joined.channels.forEach((d, c) => buf.copyToChannel(d as Float32Array<ArrayBuffer>, c));
     const starts = joined.starts.map((x) => x / sr);
-    songMix = { key, buf, starts, parts: jobs.map((j, i) => ({ id: j.id, start: starts[i], from: j.from, len: j.len })) };
+    songMix = { key, buf, starts, parts: out.map((x, i) => ({ id: x.id, start: starts[i], from: x.from, len: x.len })) };
     return songMix;
   }
 
@@ -2832,12 +2883,16 @@ export function mountMobile(root: HTMLElement): void {
     const btn = songBody.querySelector<HTMLElement>('[data-play]');
     mixing = true;
     btn?.classList.add('busy');
-    playBtn.classList.add('mixing');
+    // Only when there's real waiting: a ring round Play fills as the parts are put together.
+    const ringAt = setTimeout(() => playBtn.classList.add('mixing'), 150);
+    const show = (f: number): void => {
+      btn?.style.setProperty('--p', f.toFixed(3));
+      playBtn.style.setProperty('--p', f.toFixed(3));
+    };
     try {
-      const mix = await mixSong((f) => btn?.style.setProperty('--p', f.toFixed(3)));
+      const mix = await mixSong(show, fromStart ? undefined : current?.id);
       if (!mix) return;
-      const here = fromStart ? undefined : mix.parts.find((q) => q.id === current?.id);
-      await player.playBuffer(mix.buf, here?.start ?? 0);
+      await player.playBuffer(mix.buf, 0);
       songPlaying = true;
       playBtn.innerHTML = ICON.stop;
       playBtn.setAttribute('aria-label', 'Stop');
@@ -2847,8 +2902,10 @@ export function mountMobile(root: HTMLElement): void {
     } catch (e) {
       flashHint(`couldn't play the song: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
+      clearTimeout(ringAt);
       mixing = false;
       playBtn.classList.remove('mixing');
+      playBtn.style.removeProperty('--p');
       btn?.classList.remove('busy');
       btn?.style.removeProperty('--p');
     }
@@ -2903,6 +2960,7 @@ export function mountMobile(root: HTMLElement): void {
   async function preloadSong(): Promise<void> {
     for (const p of songParts) await getTake(p.id);
     queueSnaps();
+    warmSong();
   }
 
   /** A copy of what the melody shows now. */
