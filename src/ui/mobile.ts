@@ -2652,10 +2652,10 @@ export function mountMobile(root: HTMLElement): void {
     const total = parts.reduce((t, p) => t + lenOf(p), 0);
     const facts = s ? `${s.key?.name ?? ''} · ${Math.round(s.bpm)} · ${fmt(total)}` : '';
     const seg = (p: RecordingMeta, i: number): string =>
-      `<button class="m-map-seg${p.id === rec.id ? ' cur' : ''}" data-i="${i}" data-id="${p.id}" style="flex:${Math.max(0.6, lenOf(p)).toFixed(2)};filter:hue-rotate(${turnOf(labelOf(p))}deg)"><span>${labelOf(p) ?? 'Verse'}</span></button>`;
+      `<button class="m-map-seg${p.id === rec.id ? ' cur' : ''}" data-i="${i}" data-id="${p.id}" style="flex:${Math.max(0.6, lenOf(p)).toFixed(2)};filter:hue-rotate(${turnOf(labelOf(p))}deg)" aria-label="Go to the ${labelOf(p) ?? 'Verse'}"></button>`;
     songBody.innerHTML = `
       <div class="m-sheet-title"><b></b><span>${facts}</span></div>
-      <div class="m-map">${parts.map(seg).join('')}</div>
+      <div class="m-map">${parts.map(seg).join('')}<i class="m-map-head"></i></div>
       <div class="m-part-list"></div>
       ${parts.length > 1 ? `<div class="m-part-acts"><button class="m-part-act" data-play>${songPlaying ? ICON.stop : ICON.play}<span>Song</span></button><button class="m-part-act" data-mp3>${ICON.share}<span>MP3</span></button></div>` : ''}`;
     songBody.querySelector('.m-sheet-title b')!.textContent = rec.name;
@@ -2951,9 +2951,18 @@ export function mountMobile(root: HTMLElement): void {
     if (!songPlaying || !songMix || songSheet.hidden) {
       litId = '';
       songBody.querySelectorAll('.m-sect.now, .m-map-seg.now').forEach((r) => r.classList.remove('now'));
+      songBody.querySelector('.m-map-head')?.classList.remove('on');
       return false;
     }
-    const id = songPartAt(player.heardPosition)?.id ?? '';
+    const q = songPartAt(player.heardPosition);
+    const id = q?.id ?? '';
+    const head = songBody.querySelector<HTMLElement>('.m-map-head');
+    const seg = songBody.querySelector<HTMLElement>(`.m-map-seg[data-id="${id}"]`);
+    if (head && seg && q) {
+      const f = Math.max(0, Math.min(1, (player.heardPosition - q.start) / Math.max(0.1, q.len)));
+      head.style.transform = `translateX(${(seg.offsetLeft + f * seg.offsetWidth).toFixed(1)}px)`;
+      head.classList.add('on');
+    }
     if (id === litId && !force) return true;
     litId = id;
     songBody.querySelectorAll<HTMLElement>('.m-sect, .m-map-seg').forEach((r) => r.classList.toggle('now', r.dataset.id === id));
@@ -3184,7 +3193,8 @@ export function mountMobile(root: HTMLElement): void {
     const d = ((rotAt(lo + 1) - a + 540) % 360) - 180; // the short way round the wheel
     turnTo(a + d * f);
     const out = Math.max(0, 1 - pos, pos - n); // how far into a (+)
-    const o = Math.max(0, 1 - out * 2.2);
+    const between = songPlaying ? 0 : Math.abs(pos - Math.round(pos)); // 0.5 = right between two parts
+    const o = Math.max(0, Math.min(1 - out * 2.2, 1 - between * 0.9));
     deckUi.style.opacity = o.toFixed(2);
     deckUi.classList.toggle('away', o < 0.3);
   }

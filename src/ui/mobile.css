@@ -2209,31 +2209,57 @@ body {
    blend between them as you go (turnTo in mobile.ts sets their filter). */
 
 /* The overview: the song as a strip of colours, then each part with its picture. */
+/* A thin line of colours, each part as long as it lasts; the button is taller than the line for the finger. */
 .m-map {
+  position: relative;
   display: flex;
-  gap: 4px;
-  height: 46px;
-  margin: 4px 4px 14px;
+  gap: 3px;
+  height: 32px;
+  margin: 0 4px 8px;
 }
 .m-map-seg {
+  position: relative;
   min-width: 0;
-  border-radius: 12px;
+  padding: 0;
+  background: none;
+}
+.m-map-seg::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 12px;
+  height: 8px;
+  border-radius: 4px;
   background: color-mix(in srgb, var(--accent) 55%, var(--surface));
-  color: var(--fg);
-  font-family: var(--serif);
-  font-size: 13px;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  padding: 0 6px;
-  transition: background 200ms ease;
+  transition:
+    background 200ms ease,
+    top 200ms ease,
+    height 200ms ease;
 }
-.m-map-seg.cur {
-  box-shadow: inset 0 0 0 2px var(--fg);
+.m-map-seg.cur::before {
+  top: 10px;
+  height: 12px;
+  border-radius: 6px;
 }
-.m-map-seg.now {
+.m-map-seg.now::before {
   background: var(--accent);
-  color: var(--bg);
+}
+/* While the song plays: where it is. */
+.m-map-head {
+  position: absolute;
+  left: -1px;
+  top: 6px;
+  width: 2px;
+  height: 20px;
+  border-radius: 1px;
+  background: var(--fg);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 200ms ease;
+}
+.m-map-head.on {
+  opacity: 1;
 }
 .m-part-main {
   display: flex;
